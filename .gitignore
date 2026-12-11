@@ -1,6 +1,3 @@
-# Legacy nested repository (keep isolated as its own separate repo)
-Previous work/
-
 # Python virtual environments and compiled cache files
 .venv/
 __pycache__/
@@ -10,6 +7,7 @@ __pycache__/
 .env
 .vscode/
 
-# Model weights (keep empty-folder placeholder files)
+# Model weights (keep empty-folder placeholder files and legacy reference checkpoint)
 *.pth
 !.gitkeep
+!Previous work/Deepfake-Detection/models/efficientnet_b0_stage2_best.pth

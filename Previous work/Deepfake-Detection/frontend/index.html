@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+
+
+<body>
+    <header class="site-header">
+        <a class="brand" href="#" aria-label="Deepfake Detection home">
+            <span class="brand-mark">DD</span>
+            <span>DEEPFAKE DETECTION</span>
+        </a>
+
+        <nav class="main-nav" aria-label="Main navigation">
+            <a class="nav-item is-active" href="#">Home</a>
+            <button class="nav-item is-placeholder" type="button" disabled aria-label="Reserved navigation item">—</button>
+            <button class="nav-item is-placeholder" type="button" disabled aria-label="Reserved navigation item">—</button>
+        </nav>
+
+        <button id="account-button" class="account-button" type="button" aria-label="Login">
+            <span class="login-label">Login</span>
+            <span class="account-avatar" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <circle cx="12" cy="8" r="3.25"></circle>
+                    <path d="M5.5 21c.6-4 3-6.1 6.5-6.1s5.9 2.1 6.5 6.1"></path>
+                </svg>
+            </span>
+        </button>
+    </header>
+
+    <main id="workspace" class="workspace">
+        <section class="image-stage" aria-label="Image workspace">
+            <div id="upload-state" class="upload-state">
+                <div class="upload-card">
+                    <p class="eyebrow">IMAGE AUTHENTICITY ANALYSIS</p>
+                    <h1>Inspect an image<br>before you trust it.</h1>
+                    <p class="upload-copy">Upload one clear face image. The analysis estimates whether the detected face appears real or manipulated.</p>
+
+                    <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+                    <label id="drop-zone" class="drop-zone" for="image-input">
+                        <span id="upload-preview" class="upload-preview"></span>
+                        <span class="upload-icon" aria-hidden="true">↑</span>
+                        <span class="drop-title">Drop image here</span>
+                        <span class="drop-subtitle">or click to browse</span>
+                        <span id="selected-file" class="selected-file">JPEG, PNG or WebP · 10 MB maximum</span>
+                    </label>
+
+                    <button id="analyze-button" class="analyze-button" type="button">Analyze image <span aria-hidden="true">→</span></button>
+                    <p id="upload-message" class="upload-message" role="status" aria-live="polite"></p>
+
+                    <div class="upload-notes">
+                        <span>ONE FACE</span>
+                        <span>PRIVATE SESSION</span>
+                        <span>RESULTS ARE ESTIMATES</span>
+                    </div>
+                </div>
+            </div>
+
+            <div id="full-preview" class="full-preview" role="button" tabindex="0" aria-label="Original uploaded image. Click to replace it."></div>
+            <button id="stage-analyze-button" class="stage-analyze-button" type="button">Analyze image</button>
+        </section>
+
+        <aside id="results-panel" class="results-panel" aria-labelledby="results-title">
+            <div class="results-heading">
+                <p class="eyebrow">ANALYSIS RESULT</p>
+                <h2 id="results-title">Image report</h2>
+            </div>
+
+            <div id="result-thumbnail" class="result-thumbnail"></div>
+            <div id="result-content" class="result-content" role="status" aria-live="polite" aria-atomic="true"></div>
+
+            <div class="result-footer">
+                <span class="status-dot" aria-hidden="true"></span>
+                Single-face assessment
+            </div>
+        </aside>
+    </main>
+
+    <script src="script.js"></script>
+</body>
+</html>
