@@ -1,0 +1,15 @@
+# Legacy nested repository (keep isolated as its own separate repo)
+Previous work/
+
+# Python virtual environments and compiled cache files
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local secrets and editor configuration
+.env
+.vscode/
+
+# Model weights (keep empty-folder placeholder files)
+*.pth
+!.gitkeep
