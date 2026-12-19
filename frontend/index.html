@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="api-base-url" content="">
+    <title>DeepFake Forensics — Multimodal Detection Studio</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="site-header">
+        <a class="brand" href="#image" id="brand-home" aria-label="DeepFake Forensics Home">
+            <span class="brand-mark">DF</span>
+            <span class="brand-text">
+                <strong>DEEPFAKE FORENSICS</strong>
+                <small>DINOv2 + EFFORT + MULTI-SPOT</small>
+            </span>
+        </a>
+
+        <nav class="main-nav" aria-label="Modality navigation">
+            <button class="nav-item is-active" type="button" data-modality="image">
+                Image <span class="nav-badge is-live">LIVE</span>
+            </button>
+            <button class="nav-item" type="button" data-modality="video">
+                Video <span class="nav-badge">SOON</span>
+            </button>
+            <button class="nav-item" type="button" data-modality="audio">
+                Audio <span class="nav-badge">SOON</span>
+            </button>
+        </nav>
+
+        <div class="header-status">
+            <button id="engine-status-pill" class="status-pill is-checking" type="button" aria-expanded="false">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span id="engine-status-text">Checking engine...</span>
+            </button>
+            <div id="engine-popover" class="engine-popover" hidden>
+                <p class="popover-title">Local Inference Engine</p>
+                <p id="engine-detail-msg" class="popover-copy">Contacting local API...</p>
+                <dl class="popover-meta">
+                    <div><dt>Device</dt><dd id="meta-device">—</dd></div>
+                    <div><dt>Checkpoint</dt><dd id="meta-checkpoint">—</dd></div>
+                    <div><dt>Packages</dt><dd id="meta-deps">—</dd></div>
+                </dl>
+            </div>
+        </div>
+    </header>
+
+    <!-- Active Modality: IMAGE -->
+    <main id="modality-image" class="workspace">
+        <section class="stage-panel" aria-label="Image inspection workspace">
+            <!-- View 1: Upload & Configuration Card -->
+            <div id="upload-view" class="upload-view">
+                <div class="upload-card">
+                    <p class="eyebrow">IMAGE AUTHENTICITY ANALYSIS</p>
+                    <h1>Inspect an image<br>before you trust it.</h1>
+                    <p class="upload-copy">
+                        Upload a photo to run dual-view facial analysis (Full Image + Face Crop)
+                        with calibrated thresholds and Grad-CAM heatmaps.
+                    </p>
+
+                    <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+                    <label id="drop-zone" class="drop-zone" for="image-input" tabindex="0">
+                        <img id="upload-preview-img" class="upload-preview-img" alt="Selected upload preview" hidden>
+                        <div id="drop-placeholder" class="drop-placeholder">
+                            <span class="upload-icon" aria-hidden="true">↑</span>
+                            <span class="drop-title">Drop JPEG, PNG, or WebP image here</span>
+                            <span class="drop-subtitle">or click to browse · max 10 MB</span>
+                        </div>
+                        <span id="selected-file-label" class="selected-file">No file selected</span>
+                    </label>
+
+                    <div class="controls-grid">
+                        <label class="control-field">
+                            <span class="control-label">Calibration Cutoff Profile</span>
+                            <select id="profile-select" class="control-select">
+                                <option value="pooled">Calibrated Balanced (Recommended · τ=0.588)</option>
+                                <option value="c40">Heavy Compression / Social c40 (τ=0.598)</option>
+                                <option value="c23">Light Compression c23 (τ=0.452)</option>
+                                <option value="c0">Raw / Uncompressed c0 (τ=0.960)</option>
+                                <option value="standard">Unbiased 0.50 Cutoff (τ=0.500)</option>
+                            </select>
+                        </label>
+
+                        <label class="toggle-field">
+                            <input id="gradcam-toggle" type="checkbox" checked>
+                            <span>Generate Dual-View &amp; 4-Spot Grad-CAM heatmaps</span>
+                        </label>
+                    </div>
+                    <p id="profile-hint" class="profile-hint">
+                        Pooled validation EER threshold from best_c40.pth (1 - 0.4119) for mixed image quality.
+                    </p>
+
+                    <button id="analyze-button" class="primary-btn" type="button" disabled>
+                        <span>Analyze image</span>
+                        <span aria-hidden="true">→</span>
+                    </button>
+                    <p id="upload-status-msg" class="status-message" role="status" aria-live="polite"></p>
+
+                    <div class="upload-notes">
+                        <span>UP TO 5 FACES CHECKED</span>
+                        <span>EXIF SAFE</span>
+                        <span>IN-MEMORY ONLY</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- View 2: Interactive Visual Result Stage -->
+            <div id="inspector-view" class="inspector-view" hidden>
+                <div class="inspector-toolbar">
+                    <div class="view-tabs" role="tablist" aria-label="Heatmap inspection views">
+                        <button class="view-tab is-active" type="button" data-view="original">Original + Face Box</button>
+                        <button class="view-tab" type="button" data-view="full-cam">Full Grad-CAM</button>
+                        <button class="view-tab" type="button" data-view="face-cam">Face Crop Grad-CAM</button>
+                        <button class="view-tab" type="button" data-view="spots">Multi-Spot (1–4)</button>
+                    </div>
+                    <div class="toolbar-actions">
+                        <button id="reanalyze-button" class="ghost-btn" type="button">Re-run</button>
+                        <button id="replace-button" class="ghost-btn" type="button">New image</button>
+                    </div>
+                </div>
+
+                <div class="inspector-canvas-wrap">
+                    <figure id="single-canvas-wrap" class="single-canvas-wrap">
+                        <div class="image-frame">
+                            <img id="inspector-img" alt="Analyzed forensic output">
+                            <svg id="face-box-svg" class="face-box-svg" preserveAspectRatio="none" hidden>
+                                <rect id="face-box-rect" x="0" y="0" width="0" height="0" rx="4"></rect>
+                            </svg>
+                        </div>
+                        <figcaption id="inspector-caption" class="inspector-caption"></figcaption>
+                    </figure>
+
+                    <div id="spots-grid" class="spots-grid" hidden></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Right Forensic Sidebar -->
+        <aside class="report-panel" aria-labelledby="report-heading">
+            <div class="report-head">
+                <p class="eyebrow">FORENSIC VERDICT</p>
+                <h2 id="report-heading">Image report</h2>
+            </div>
+
+            <div id="report-empty" class="report-empty">
+                <p>Upload an image on the left to inspect its manipulation likelihood, calibrated threshold boundary, detected face region, and Multi-Spot Grad-CAM heatmaps.</p>
+                <div class="metric-footnote">
+                    <strong>Benchmark Reference (best_c40.pth):</strong>
+                    <ul>
+                        <li>Raw (<code>c0</code>): <code>0.9909</code> AUC · <code>94.27%</code> Calibrated Acc</li>
+                        <li>Light Comp (<code>c23</code>): <code>0.9509</code> AUC · <code>87.69%</code> Pooled Acc</li>
+                        <li>Heavy Comp (<code>c40</code>): <code>0.8499</code> AUC · <code>77.16%</code> Pooled Acc</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div id="report-body" class="report-body" hidden>
+                <div id="verdict-card" class="verdict-card">
+                    <span class="verdict-eyebrow">MODEL ESTIMATE</span>
+                    <div id="verdict-label" class="verdict-label">—</div>
+                    <p id="verdict-sub" class="verdict-sub"></p>
+                </div>
+
+                <div class="probability-block">
+                    <div class="prob-row">
+                        <span>Fake Risk Score</span>
+                        <strong id="fake-prob-val">0.0%</strong>
+                    </div>
+                    <div class="bar-track">
+                        <div id="fake-prob-bar" class="bar-fill is-fake" style="width: 0%"></div>
+                        <div id="threshold-marker" class="threshold-marker" style="left: 58.8%" title="Calibrated Fake Threshold"></div>
+                    </div>
+                    <div class="prob-row is-muted">
+                        <span>Real Confidence</span>
+                        <span id="real-prob-val">0.0%</span>
+                    </div>
+                    <p id="cutoff-caption" class="cutoff-caption"></p>
+                </div>
+
+                <div class="face-summary">
+                    <img id="sidebar-face-thumb" class="face-thumb" alt="Selected face crop" hidden>
+                    <dl class="telemetry-list">
+                        <div><dt>Faces Checked</dt><dd id="tel-faces">—</dd></div>
+                        <div><dt>Active Cutoff</dt><dd id="tel-cutoff">—</dd></div>
+                        <div><dt>Checkpoint</dt><dd id="tel-ckpt">—</dd></div>
+                        <div><dt>Latency</dt><dd id="tel-latency">—</dd></div>
+                    </dl>
+                </div>
+
+                <div class="report-actions">
+                    <button id="download-json-btn" class="ghost-btn full-width" type="button">
+                        Download Forensic JSON Report
+                    </button>
+                </div>
+            </div>
+
+            <footer class="report-footer">
+                Predictions are statistical model estimates and not legal proof of authenticity.
+            </footer>
+        </aside>
+    </main>
+
+    <!-- Placeholder Modality Views: VIDEO & AUDIO -->
+    <main id="modality-placeholder" class="placeholder-stage" hidden>
+        <div class="placeholder-card">
+            <p id="placeholder-eyebrow" class="eyebrow">MODALITY ROADMAP</p>
+            <h1 id="placeholder-title">Video Deepfake Detection</h1>
+            <p id="placeholder-copy" class="upload-copy"></p>
+            <button id="back-to-image-btn" class="primary-btn" type="button">
+                <span>Return to live Image detector</span>
+                <span aria-hidden="true">→</span>
+            </button>
+        </div>
+    </main>
+
+    <script src="app.js"></script>
+</body>
+</html>

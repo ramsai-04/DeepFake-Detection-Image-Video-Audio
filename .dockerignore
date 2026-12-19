@@ -1,0 +1,16 @@
+.git/
+.gitignore
+.licenses/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.vscode/
+docs/
+Reference_Papers/
+Previous work/
+tests/
+*.pth
+*.md
+image_model/outputs/

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 import json
 import os
 import random
+import shutil
+import tarfile
 import time
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -185,7 +187,11 @@ def group_actor_families(rows: Sequence[Dict[str, str]], tier: str) -> List[Acto
 def _sample_video_frames_by_progress(
     video_path: str, progress_points: Sequence[float]
 ) -> List[Tuple[int, Image.Image]]:
-    """Decode frames at normalized `[0.08 .. 0.92]` timestamps safely using OpenCV."""
+    """Decode frames at normalized `[0.08 .. 0.92]` timestamps safely using OpenCV.
+
+    Uses a single fast sequential `grab()/retrieve()` pass for normal clips (`max_idx <= 3000`),
+    avoiding repeated H.264 backward keyframe seeks, with `CAP_PROP_POS_FRAMES` fallback.
+    """
     if cv2 is None:
         raise ImportError("opencv-python is required on Kaggle to decode .mp4 videos.")
     cap = cv2.VideoCapture(video_path)
@@ -197,9 +203,34 @@ def _sample_video_frames_by_progress(
         if total_frames <= 0:
             raise RuntimeError(f"Video reports 0 frames: {video_path}")
 
+        targets = [
+            max(0, min(total_frames - 1, int(round(p * (total_frames - 1)))))
+            for p in progress_points
+        ]
+        needed_sorted = sorted(set(targets))
+        decoded: Dict[int, Tuple[int, Image.Image]] = {}
+
+        if needed_sorted and needed_sorted[-1] <= 3000:
+            needed_set = set(needed_sorted)
+            max_idx = needed_sorted[-1]
+            frame_pos = 0
+            while frame_pos <= max_idx:
+                ok_grab = cap.grab()
+                if not ok_grab:
+                    break
+                if frame_pos in needed_set:
+                    ok_ret, frame_bgr = cap.retrieve()
+                    if ok_ret and frame_bgr is not None:
+                        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        decoded[frame_pos] = (frame_pos, Image.fromarray(frame_rgb))
+                frame_pos += 1
+
         results: List[Tuple[int, Image.Image]] = []
-        for p in progress_points:
-            target_idx = max(0, min(total_frames - 1, int(round(p * (total_frames - 1)))))
+        for target_idx in targets:
+            if target_idx in decoded:
+                results.append(decoded[target_idx])
+                continue
+
             frame_bgr = None
             chosen_idx = target_idx
             # Step back slightly if container metadata overestimates the final frames
@@ -214,7 +245,9 @@ def _sample_video_frames_by_progress(
             if frame_bgr is None:
                 raise RuntimeError(f"Could not read frame {target_idx} in {video_path}")
             frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            results.append((chosen_idx, Image.fromarray(frame_rgb)))
+            entry = (chosen_idx, Image.fromarray(frame_rgb))
+            decoded[target_idx] = entry
+            results.append(entry)
         return results
     finally:
         cap.release()
@@ -233,12 +266,13 @@ def _save_lossless_pair(
     full_out_path: str,
     face_out_path: str,
     img_size: int,
+    png_compress_level: int = 3,
 ) -> Tuple[float, str]:
     """Save lossless `336x336` full PNG and primary portrait-safe face crop PNG."""
     os.makedirs(os.path.dirname(full_out_path), exist_ok=True)
     full_resized = pil_frame.convert("RGB").resize((img_size, img_size), Image.Resampling.BICUBIC)
     full_tmp = full_out_path + ".tmp.png"
-    full_resized.save(full_tmp, format="PNG", compress_level=1)
+    full_resized.save(full_tmp, format="PNG", compress_level=png_compress_level)
     os.replace(full_tmp, full_out_path)
 
     faces = face_extractor.extract_valid_faces(pil_frame)
@@ -250,7 +284,7 @@ def _save_lossless_pair(
     )
     os.makedirs(os.path.dirname(face_out_path), exist_ok=True)
     face_tmp = face_out_path + ".tmp.png"
-    face_resized.save(face_tmp, format="PNG", compress_level=1)
+    face_resized.save(face_tmp, format="PNG", compress_level=png_compress_level)
     os.replace(face_tmp, face_out_path)
     return 1.0, face_out_path
 
@@ -282,6 +316,220 @@ CACHE_COLUMNS: Tuple[str, ...] = (
 )
 
 
+def _write_json_atomic(path: str, payload: object) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _is_valid_split_cache(
+    split_dir: str,
+    tier: str,
+    split: str,
+    img_size: int,
+    real_frames_per_clip: int,
+    fake_frames_per_method: int,
+) -> bool:
+    """Verify `cache_index.csv` (and `cache_meta.json` if present) and spot-check PNGs."""
+    index_csv = os.path.join(split_dir, "cache_index.csv")
+    if not os.path.isfile(index_csv):
+        return False
+
+    meta_json = os.path.join(split_dir, "cache_meta.json")
+    if os.path.isfile(meta_json):
+        try:
+            with open(meta_json, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if (
+                meta.get("tier") != tier
+                or meta.get("split") != split
+                or int(meta.get("img_size", -1)) != img_size
+                or int(meta.get("real_frames_per_clip", -1)) != real_frames_per_clip
+                or int(meta.get("fake_frames_per_method", -1)) != fake_frames_per_method
+                or int(meta.get("row_count", 0)) <= 0
+            ):
+                return False
+        except Exception:
+            return False
+
+    try:
+        with open(index_csv, "r", encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            return False
+        probes = [rows[0], rows[-1]]
+        first_face = next((r for r in rows if float(r.get("has_face", 0.0)) > 0.5), None)
+        if first_face is not None:
+            probes.append(first_face)
+
+        for r in probes:
+            raw_full = r["full_png"]
+            full_path = raw_full if os.path.isabs(raw_full) else os.path.join(split_dir, raw_full)
+            if not os.path.isfile(full_path):
+                return False
+            with Image.open(full_path) as im:
+                if im.size != (img_size, img_size):
+                    return False
+            if float(r.get("has_face", 0.0)) > 0.5 and r.get("face_png"):
+                raw_face = r["face_png"]
+                face_path = (
+                    raw_face if os.path.isabs(raw_face) else os.path.join(split_dir, raw_face)
+                )
+                if not os.path.isfile(face_path):
+                    return False
+    except Exception:
+        return False
+
+    return True
+
+
+def _candidate_roots_from_search_dirs(search_dirs: Sequence[str]) -> List[str]:
+    """Expand search roots (supports `/kaggle/input/<slug>/` and nested `ffpp_cache*`)."""
+    roots: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(p: str) -> None:
+        norm = os.path.abspath(p)
+        if os.path.isdir(norm) and norm not in seen:
+            seen.add(norm)
+            roots.append(norm)
+
+    def _add_with_cache_children(folder: str) -> None:
+        _add(folder)
+        if not os.path.isdir(folder):
+            return
+        try:
+            for child in sorted(os.listdir(folder)):
+                if child == "ffpp_cache" or child.startswith("ffpp_cache_"):
+                    _add(os.path.join(folder, child))
+        except OSError:
+            pass
+
+    for base in search_dirs:
+        if not base or not os.path.isdir(base):
+            continue
+        _add_with_cache_children(base)
+        try:
+            for entry in sorted(os.listdir(base)):
+                sub = os.path.join(base, entry)
+                if os.path.isdir(sub):
+                    # Handle `/kaggle/input/datasets/<user>/<slug>/` layout too
+                    if entry in ("datasets", "notebooks"):
+                        for sub_entry in sorted(os.listdir(sub)):
+                            nested = os.path.join(sub, sub_entry)
+                            if os.path.isdir(nested):
+                                _add(nested)
+                                for leaf in sorted(os.listdir(nested)):
+                                    leaf_dir = os.path.join(nested, leaf)
+                                    if os.path.isdir(leaf_dir):
+                                        _add_with_cache_children(leaf_dir)
+                    else:
+                        _add_with_cache_children(sub)
+        except OSError:
+            continue
+    return roots
+
+
+def unpack_tier_cache_tar(tar_path: str, cache_root: str) -> None:
+    """Safely extract a tier or unified `.tar` cache archive into `cache_root`."""
+    os.makedirs(cache_root, exist_ok=True)
+    abs_root = os.path.abspath(cache_root)
+    print(f"[Cache] Unpacking archive {tar_path} -> {cache_root}...", flush=True)
+    t0 = time.time()
+    with tarfile.open(tar_path, "r:*") as tf:
+        safe_members = []
+        for member in tf.getmembers():
+            norm_name = os.path.normpath(member.name)
+            if os.path.isabs(norm_name) or norm_name.startswith("..") or "/.." in member.name:
+                raise ValueError(f"Unsafe path inside cache tar archive: {member.name}")
+            target = os.path.abspath(os.path.join(abs_root, norm_name))
+            if not (target == abs_root or target.startswith(abs_root + os.sep)):
+                raise ValueError(f"Tar path escapes cache_root: {member.name}")
+            safe_members.append(member)
+        tf.extractall(path=abs_root, members=safe_members)
+    print(f"[Cache] Unpacked {tar_path} in {time.time() - t0:.1f}s.", flush=True)
+
+
+def pack_tier_cache_tar(
+    cache_root: str,
+    tier: str,
+    out_tar_path: str,
+    splits: Sequence[str] = ("train", "val", "test"),
+) -> Optional[str]:
+    """Pack cached splits of one tier into an uncompressed single `.tar` archive.
+
+    Using uncompressed `.tar` avoids wasting CPU time re-compressing PNGs AND bypasses
+    Kaggle's 500-file `/kaggle/working` / Dataset upload limit (counts as 1 file).
+    """
+    existing_splits = [
+        s for s in splits if os.path.isfile(os.path.join(cache_root, tier, s, "cache_index.csv"))
+    ]
+    if not existing_splits:
+        return None
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_tar_path)), exist_ok=True)
+    tmp_tar = out_tar_path + ".tmp.tar"
+    t0 = time.time()
+    with tarfile.open(tmp_tar, "w") as tf:
+        for split in existing_splits:
+            split_dir = os.path.join(cache_root, tier, split)
+            tf.add(split_dir, arcname=os.path.join(tier, split))
+    os.replace(tmp_tar, out_tar_path)
+    size_gb = os.path.getsize(out_tar_path) / (1024.0 ** 3)
+    print(
+        f"[Cache] Packed {out_tar_path} ({size_gb:.2f} GiB, splits={existing_splits}) "
+        f"in {time.time() - t0:.1f}s.",
+        flush=True,
+    )
+    return out_tar_path
+
+
+_UNPACKED_ARCHIVE_PATHS: Set[Tuple[str, str]] = set()
+
+
+def _find_prebuilt_split_or_tar(
+    search_dirs: Optional[Sequence[str]],
+    cache_root: str,
+    tier: str,
+    split: str,
+    img_size: int,
+    real_frames_per_clip: int,
+    fake_frames_per_method: int,
+) -> Optional[str]:
+    """Find a valid pre-built cache folder or unpack a persistent `.tar` into `cache_root`."""
+    if not search_dirs:
+        return None
+    candidate_roots = _candidate_roots_from_search_dirs(search_dirs)
+
+    # 1. Prefer directly mounted unzipped folder (0s copy, 0 extra disk used)
+    for root in candidate_roots:
+        cand_dir = os.path.join(root, tier, split)
+        if _is_valid_split_cache(
+            cand_dir, tier, split, img_size, real_frames_per_clip, fake_frames_per_method
+        ):
+            print(f"[Cache] Reusing persistent folder cache: {cand_dir}", flush=True)
+            return os.path.join(cand_dir, "cache_index.csv")
+
+    # 2. Otherwise inspect `.tar` archives (`ffpp_cache_{tier}.tar` or `ffpp_cache.tar`)
+    tar_names = (f"ffpp_cache_{tier}.tar", "ffpp_cache.tar")
+    abs_cache_root = os.path.abspath(cache_root)
+    for root in candidate_roots:
+        for tar_name in tar_names:
+            tar_path = os.path.join(root, tar_name)
+            archive_key = (os.path.abspath(tar_path), abs_cache_root)
+            if os.path.isfile(tar_path) and archive_key not in _UNPACKED_ARCHIVE_PATHS:
+                unpack_tier_cache_tar(tar_path, cache_root)
+                _UNPACKED_ARCHIVE_PATHS.add(archive_key)
+                unpacked_dir = os.path.join(cache_root, tier, split)
+                if _is_valid_split_cache(
+                    unpacked_dir, tier, split, img_size, real_frames_per_clip, fake_frames_per_method
+                ):
+                    return os.path.join(unpacked_dir, "cache_index.csv")
+    return None
+
+
 def build_lossless_tier_cache(
     data_root: str,
     cache_root: str,
@@ -292,9 +540,13 @@ def build_lossless_tier_cache(
     splits: Sequence[str] = ("train", "val", "test"),
     face_extractor: Optional[PortraitSafeFaceExtractor] = None,
     log_every_n_actors: int = 10,
+    cache_search_dirs: Optional[Sequence[str]] = None,
+    png_compress_level: int = 3,
 ) -> Dict[str, str]:
     """One-time resumable lossless `.png` + `MTCNN` box cache builder for one FF++ tier.
 
+    Checks `cache_root` first, then `cache_search_dirs` (unzipped folder OR `.tar` archives)
+    so pre-built persistent Kaggle caches reuse cleanly without re-decoding videos.
     Enforces `real_frames_per_clip == 5 * fake_frames_per_method` so every actor slot
     pairs `5` REAL frames cleanly with `1` FAKE frame from each of the 5 methods.
     """
@@ -303,6 +555,34 @@ def build_lossless_tier_cache(
             f"real_frames_per_clip ({real_frames_per_clip}) must equal "
             f"5 * fake_frames_per_method ({5 * fake_frames_per_method}) for 1:5 pairing."
         )
+
+    index_paths: Dict[str, str] = {}
+    missing_splits: List[str] = []
+    for split in splits:
+        split_dir = os.path.join(cache_root, tier, split)
+        if _is_valid_split_cache(
+            split_dir, tier, split, img_size, real_frames_per_clip, fake_frames_per_method
+        ):
+            print(f"[Cache] Reusing existing cache: tier={tier} split={split}", flush=True)
+            index_paths[split] = os.path.join(split_dir, "cache_index.csv")
+            continue
+
+        found_csv = _find_prebuilt_split_or_tar(
+            search_dirs=cache_search_dirs,
+            cache_root=cache_root,
+            tier=tier,
+            split=split,
+            img_size=img_size,
+            real_frames_per_clip=real_frames_per_clip,
+            fake_frames_per_method=fake_frames_per_method,
+        )
+        if found_csv is not None:
+            index_paths[split] = found_csv
+            continue
+        missing_splits.append(split)
+
+    if not missing_splits:
+        return index_paths
 
     manifest_path = os.path.join(data_root, tier, "manifest.csv")
     all_rows = load_manifest_rows(manifest_path)
@@ -313,14 +593,9 @@ def build_lossless_tier_cache(
     fake_progress = _evenly_spaced_progress(fake_frames_per_method)
     num_slots = fake_frames_per_method  # 5 Real + 5 Fake (1 per method) per slot
 
-    index_paths: Dict[str, str] = {}
-    for split in splits:
+    for split in missing_splits:
         split_dir = os.path.join(cache_root, tier, split)
         final_csv = os.path.join(split_dir, "cache_index.csv")
-        if os.path.isfile(final_csv):
-            print(f"[Cache] Reusing existing cache: tier={tier} split={split}", flush=True)
-            index_paths[split] = final_csv
-            continue
 
         os.makedirs(split_dir, exist_ok=True)
         partial_jsonl = os.path.join(split_dir, "partial_actors.jsonl")
@@ -360,7 +635,12 @@ def build_lossless_tier_cache(
                 full_png = os.path.join(split_dir, rel_full)
                 face_png = os.path.join(split_dir, rel_face)
                 has_face, saved_face = _save_lossless_pair(
-                    pil_img, extractor, full_png, face_png, img_size
+                    pil_img,
+                    extractor,
+                    full_png,
+                    face_png,
+                    img_size,
+                    png_compress_level=png_compress_level,
                 )
                 actor_rows.append(
                     {
@@ -391,7 +671,12 @@ def build_lossless_tier_cache(
                     full_png = os.path.join(split_dir, rel_full)
                     face_png = os.path.join(split_dir, rel_face)
                     has_face, saved_face = _save_lossless_pair(
-                        pil_img, extractor, full_png, face_png, img_size
+                        pil_img,
+                        extractor,
+                        full_png,
+                        face_png,
+                        img_size,
+                        png_compress_level=png_compress_level,
                     )
                     actor_rows.append(
                         {
@@ -424,6 +709,18 @@ def build_lossless_tier_cache(
                 )
 
         _write_csv_atomic(final_csv, CACHE_COLUMNS, cached_rows)
+        _write_json_atomic(
+            os.path.join(split_dir, "cache_meta.json"),
+            {
+                "tier": tier,
+                "split": split,
+                "img_size": img_size,
+                "real_frames_per_clip": real_frames_per_clip,
+                "fake_frames_per_method": fake_frames_per_method,
+                "row_count": len(cached_rows),
+                "created_unix": time.time(),
+            },
+        )
         print(
             f"[Cache] Finished tier={tier} split={split}: {len(cached_rows)} frames indexed.",
             flush=True,
@@ -494,7 +791,9 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
 
     Every slot pairs 5 REAL frames of actor X with 1 FAKE frame from each of X's
     5 manipulation methods so lighting, sharpness, and noise never leak shortcuts.
-    Supports deterministic `start_step` skipping for mid-epoch crash recovery.
+    Supports deterministic `start_step` skipping for mid-epoch crash recovery AND exact
+    `world_size` / `rank` DDP sharding (padding odd lengths cleanly with training replay slots,
+    never validation or test data).
     """
 
     def __init__(
@@ -507,6 +806,8 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
         seed: int = 42,
         epoch: int = 0,
         start_step: int = 0,
+        world_size: int = 1,
+        rank: int = 0,
     ) -> None:
         self.primary_tier = primary_tier
         self.replay_tiers = tuple(replay_tiers)
@@ -515,6 +816,8 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
         self.seed = int(seed)
         self.epoch = int(epoch)
         self.start_step = max(0, int(start_step))
+        self.world_size = max(1, int(world_size))
+        self.rank = int(rank)
 
         self.primary_slots: List[List[int]] = []
         self.replay_slots: List[List[int]] = []
@@ -523,7 +826,8 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
             raise ValueError(f"No complete 1:5 actor slots found for primary tier '{primary_tier}'.")
 
         self._cached_epoch = -1
-        self._cached_batches: List[List[int]] = []
+        self._cached_rank_batches: List[List[int]] = []
+        self._cached_global_count: int = 0
 
     def _group_slots(self, rows: Sequence[Dict[str, str]]) -> None:
         buckets: Dict[Tuple[str, str, int], Dict[str, List[int]]] = {}
@@ -550,20 +854,21 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
         self.start_step = max(0, int(start_step))
 
     def _build_epoch_batches(self) -> List[List[int]]:
-        if self._cached_epoch == self.epoch and self._cached_batches:
-            return self._cached_batches
+        if self._cached_epoch == self.epoch and self._cached_rank_batches:
+            return self._cached_rank_batches
 
         rng = random.Random(self.seed + self.epoch)
         prim = list(self.primary_slots)
         rng.shuffle(prim)
 
         selected_slots = list(prim)
-        if self.replay_slots and self.replay_ratio > 0.0:
+        rep_pool = list(self.replay_slots)
+        if rep_pool and self.replay_ratio > 0.0:
             # Keep 15% replay slots of prior tiers alongside 85% current-tier slots
             num_replay = max(1, int(round(len(prim) * self.replay_ratio / (1.0 - self.replay_ratio))))
-            rep_pool = list(self.replay_slots)
             chosen_replay = [rep_pool[rng.randrange(len(rep_pool))] for _ in range(num_replay)]
             selected_slots.extend(chosen_replay)
+            # Keep identical order for slots [0..N-1] vs single-GPU resume before any DDP pad
             rng.shuffle(selected_slots)
 
         batches: List[List[int]] = []
@@ -572,14 +877,35 @@ class ActorMatched1to5BatchSampler(Sampler[List[int]]):
             flat = [idx for slot in chunk for idx in slot]
             batches.append(flat)
 
+        # Make total batch count cleanly divisible across DDP ranks without val/test leakage:
+        # append training-only replay slots (or training batches) at the tail so pre-resume
+        # batch order stays 100% intact for single-GPU -> DDP transitions.
+        if self.world_size > 1 and (len(batches) % self.world_size) != 0:
+            rem = self.world_size - (len(batches) % self.world_size)
+            if rep_pool and self.slots_per_batch == 1:
+                for _ in range(rem):
+                    batches.append(rep_pool[rng.randrange(len(rep_pool))])
+            else:
+                for idx in range(rem):
+                    batches.append(batches[idx % len(batches)])
+
+        self._cached_global_count = len(batches)
+        rank_batches = (
+            batches[self.rank :: self.world_size] if self.world_size > 1 else batches
+        )
         self._cached_epoch = self.epoch
-        self._cached_batches = batches
-        return batches
+        self._cached_rank_batches = rank_batches
+        return rank_batches
+
+    @property
+    def global_num_batches(self) -> int:
+        self._build_epoch_batches()
+        return self._cached_global_count
 
     def __len__(self) -> int:
         return len(self._build_epoch_batches())
 
     def __iter__(self) -> Iterable[List[int]]:
-        batches = self._build_epoch_batches()
-        for batch in batches[self.start_step :]:
+        rank_batches = self._build_epoch_batches()
+        for batch in rank_batches[self.start_step :]:
             yield batch

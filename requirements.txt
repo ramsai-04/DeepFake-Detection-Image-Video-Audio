@@ -1,0 +1,11 @@
+# Core runtime dependencies for DeepFake-Detection web app (Image modality)
+# Note: torch and torchvision are installed separately in Dockerfile from the PyTorch wheel index (cu124 or cpu).
+# Note: facenet-pytorch==2.6.0 is installed with --no-deps in Dockerfile to preserve tested torch/Pillow/NumPy versions.
+fastapi==0.148.0
+uvicorn==0.54.0
+python-multipart==0.0.32
+pillow==12.1.0
+numpy==2.1.1
+timm==1.0.32
+requests>=2.28.2,<3.0.0
+tqdm>=4.65.0,<5.0.0

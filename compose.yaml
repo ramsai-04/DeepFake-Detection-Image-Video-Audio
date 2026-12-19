@@ -1,0 +1,46 @@
+services:
+  deepfake-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTORCH_VARIANT: ${PYTORCH_VARIANT:-cu124}
+    image: deepfake-detection:gpu
+    container_name: deepfake-detection-web
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./image_model/checkpoints:/app/image_model/checkpoints:ro
+    environment:
+      DEEPFAKE_DEVICE: ${DEEPFAKE_DEVICE:-auto}
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      NUMEXPR_NUM_THREADS: "2"
+      MAX_CONCURRENT_INFERENCES: "1"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 6144M
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: deepfake-detection-tunnel
+    profiles: ["public"]
+    command: tunnel --url http://deepfake-web:8000
+    depends_on:
+      deepfake-web:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    restart: unless-stopped

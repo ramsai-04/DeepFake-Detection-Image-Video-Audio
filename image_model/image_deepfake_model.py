@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -52,8 +53,13 @@ def configure_local_safety(num_threads: int = 2) -> None:
 
 
 def pil_to_normalized_tensor(image: Image.Image, img_size: int) -> torch.Tensor:
-    """Resize a PIL RGB image to `(3, img_size, img_size)` and apply ImageNet normalization."""
-    resized = image.convert("RGB").resize((img_size, img_size), Image.Resampling.BICUBIC)
+    """Convert PIL RGB image to `(3, img_size, img_size)` tensor, skipping redundant resize."""
+    rgb = image.convert("RGB")
+    resized = (
+        rgb
+        if rgb.size == (img_size, img_size)
+        else rgb.resize((img_size, img_size), Image.Resampling.BICUBIC)
+    )
     arr = np.asarray(resized, dtype=np.float32) / 255.0
     tensor = torch.from_numpy(arr).permute(2, 0, 1)  # (H, W, C) -> (C, H, W)
     mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
@@ -525,34 +531,66 @@ class RegionalIndependenceLoss(nn.Module):
 
     def forward(
         self,
-        spot_matrix: torch.Tensor,
+        spot_matrix: Optional[torch.Tensor],
         labels: torch.Tensor,
         valid_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """Compute intra-spot pull + inter-spot repel loss on `(B, M, D)` spot vectors."""
-        spot_f = spot_matrix.float()
-        if valid_mask is not None:
-            active = valid_mask.bool()
-            if not active.any():
-                return spot_f.sum() * 0.0
-            spot_f = spot_f[active]
-            labels = labels[active]
+        """Compute intra-spot pull + inter-spot repel loss on `(B, M, D)` spot vectors.
 
+        Accepts `spot_matrix=None` (when a rank receives zero faces in a batch) and still
+        runs `dist.all_reduce` across all DDP ranks so no process stalls or diverges.
+        """
         centers = self.centers.float()
-        # Update EMA centers gently during training without blocking gradients through centers
+        if spot_matrix is None:
+            active_spot_f = centers.new_zeros((0, self.num_spots, centers.shape[1]))
+            active_labels = labels[:0]
+            spot_f: Optional[torch.Tensor] = None
+        else:
+            spot_f = spot_matrix.float()
+            if valid_mask is not None:
+                active = valid_mask.bool()
+                active_spot_f = spot_f[active]
+                active_labels = labels[active]
+            else:
+                active_spot_f = spot_f
+                active_labels = labels
+
+        # Sync spotlight centers unconditionally across all DDP ranks before any early return
+        # so ranks with 0 valid faces never hang waiting on ranks with >0 faces.
         if self.training:
             with torch.no_grad():
-                batch_mean = spot_f.mean(dim=0)
-                updated = centers - self.alpha * (centers - batch_mean)
-                self.centers.copy_(F.normalize(updated, p=2, dim=1))
+                local_count = float(active_spot_f.shape[0])
+                local_sum = (
+                    active_spot_f.sum(dim=0)
+                    if local_count > 0.0
+                    else torch.zeros_like(centers)
+                )
+                if dist.is_available() and dist.is_initialized():
+                    count_tensor = torch.tensor(
+                        [local_count], device=centers.device, dtype=torch.float32
+                    )
+                    dist.all_reduce(local_sum, op=dist.ReduceOp.SUM)
+                    dist.all_reduce(count_tensor, op=dist.ReduceOp.SUM)
+                    global_count = float(count_tensor.item())
+                    if global_count > 0.0:
+                        global_mean = local_sum / global_count
+                        updated = centers - self.alpha * (centers - global_mean)
+                        self.centers.copy_(F.normalize(updated, p=2, dim=1))
+                elif local_count > 0.0:
+                    global_mean = local_sum / local_count
+                    updated = centers - self.alpha * (centers - global_mean)
+                    self.centers.copy_(F.normalize(updated, p=2, dim=1))
                 centers = self.centers.float()
+
+        if active_spot_f.shape[0] == 0:
+            return spot_f.sum() * 0.0 if spot_f is not None else centers.new_zeros(())
 
         # Intra-spot pull: each spot stays close to its own center within class margin
         # Note: canonical dataset convention uses FAKE = 0 (wider diversity margin), REAL = 1
-        diff = spot_f - centers.unsqueeze(0)  # (B, M, D)
-        sq_dist = diff.pow(2).sum(dim=-1)  # (B, M)
+        diff = active_spot_f - centers.unsqueeze(0)  # (B_active, M, D)
+        sq_dist = diff.pow(2).sum(dim=-1)  # (B_active, M)
         margins = torch.where(
-            labels.view(-1, 1) == FAKE_INDEX,
+            active_labels.view(-1, 1) == FAKE_INDEX,
             torch.full_like(sq_dist, self.margin_in_fake),
             torch.full_like(sq_dist, self.margin_in_real),
         )
@@ -737,6 +775,16 @@ class DualViewDeepfakeDetector(nn.Module):
             face_spatial_tensors = face_out["spot_spatial_tensors"]
         else:
             gated_face_vec = torch.zeros_like(full_vec)
+            if self.training:
+                # Keep `face_spot_head` inside the DDP autograd graph with exact 0.0 gradient
+                # so batches with no faces never stall `find_unused_parameters=False`.
+                unused_face_zero = sum(
+                    p.float().sum() for p in self.face_spot_head.parameters() if p.requires_grad
+                )
+                if isinstance(unused_face_zero, torch.Tensor):
+                    gated_face_vec = gated_face_vec + (unused_face_zero * 0.0).to(
+                        dtype=full_vec.dtype
+                    )
             face_spot_maps = None
             face_spot_matrix = None
             face_spatial_tensors = []
@@ -765,10 +813,27 @@ class DualViewDeepfakeDetector(nn.Module):
         has_face: torch.Tensor,
         retain_spot_grads: bool = False,
     ) -> Dict[str, object]:
-        """Forward pass on `(full_image, face_image, has_face)` tensors."""
-        full_maps = self.extract_backbone_maps(full_image)
+        """Forward pass on `(full_image, face_image, has_face)` tensors.
+
+        Batches `[full_image, face_image]` through the shared `DINOv2` backbone in ONE call
+        when faces exist. Because ViT layers use per-image LayerNorm (no cross-sample mixing),
+        features stay mathematically identical while preventing `timm` `use_reentrant=False`
+        gradient checkpointing from triggering DDP's "mark a variable ready only once" error.
+        """
+        batch_size = full_image.shape[0]
         has_any_face = bool((has_face > 0.5).any().item())
-        face_maps = self.extract_backbone_maps(face_image) if has_any_face else None
+        if has_any_face:
+            combined_images = torch.cat([full_image, face_image], dim=0)
+            mid_both, final_both, cls_both = self.extract_backbone_maps(combined_images)
+            full_maps = (mid_both[:batch_size], final_both[:batch_size], cls_both[:batch_size])
+            face_maps: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = (
+                mid_both[batch_size:],
+                final_both[batch_size:],
+                cls_both[batch_size:],
+            )
+        else:
+            full_maps = self.extract_backbone_maps(full_image)
+            face_maps = None
         return self.forward_from_backbone_maps(
             full_maps=full_maps,
             face_maps=face_maps,
