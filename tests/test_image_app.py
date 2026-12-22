@@ -6,8 +6,10 @@ from io import BytesIO
 import os
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["OMP_NUM_THREADS"] = "2"
@@ -27,6 +29,7 @@ for p in (str(REPO_ROOT), str(IMAGE_MODEL_DIR)):
         sys.path.insert(0, p)
 
 import image_deepfake_model as idm  # noqa: E402
+import image_v2_model as iv2  # noqa: E402
 from backend.image_service import ImageModelService, THRESHOLD_PROFILES  # noqa: E402
 from backend.main import create_app  # noqa: E402
 
@@ -219,6 +222,101 @@ class TestImageApp(unittest.TestCase):
         )
         self.assertEqual(std_resp.json()["label"], "FAKE")
         self.assertEqual(pooled_resp.json()["label"], "REAL")
+
+    def test_v2_checkpoint_autoload_and_forensic_endpoints(self) -> None:
+        class _V2MockBackbone(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.num_features = 64
+                self.num_prefix_tokens = 5
+                self.patch_embed = nn.Module()
+                self.patch_embed.patch_size = (14, 14)
+                self.proj = nn.Conv2d(3, 64, kernel_size=14, stride=14)
+                self.prefix = nn.Parameter(torch.zeros(1, 5, 64))
+                self.blocks = nn.ModuleList([_TinyBlock(64), _TinyBlock(64)])
+
+            def forward_features(self, images: torch.Tensor) -> torch.Tensor:
+                p = self.proj(images).flatten(2).transpose(1, 2)
+                pref = self.prefix.expand(images.shape[0], -1, -1)
+                x = torch.cat([pref, p], dim=1)
+                for blk in self.blocks:
+                    x = blk(x)
+                return x
+
+        idm.MTCNN = _DummyMTCNN
+        with patch.object(iv2.timm, "create_model", side_effect=lambda *_a, **_kw: _V2MockBackbone()):
+            det_v2 = iv2.HybridForensicV2(
+                pretrained_backbone=False,
+                dino_img_size=336,
+                native_img_size=448,
+                early_effort_rank=2,
+                late_effort_rank=4,
+                effort_split_block=1,
+                texture_block_index=1,
+            )
+            with torch.no_grad():
+                det_v2.log_temperature.fill_(float(np.log(0.6095)))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                ckpt_p = Path(tmp) / "best_v2_robust.pth"
+                torch.save(
+                    {
+                        "arch": "HybridForensicV2",
+                        "model_state": det_v2.state_dict(),
+                        "epoch": 12,
+                        "best_robust_score": 0.9012,
+                        "config": {
+                            "dino_img_size": 336,
+                            "native_img_size": 448,
+                            "early_effort_rank": 2,
+                            "late_effort_rank": 4,
+                            "effort_split_block": 1,
+                            "texture_block_index": 1,
+                        },
+                    },
+                    ckpt_p,
+                )
+
+                svc = ImageModelService(checkpoint_path=str(ckpt_p), device_preference="cpu")
+                app = create_app(model_service=svc)
+                client = TestClient(app)
+
+                health = client.get("/health").json()
+                self.assertTrue(health["model_loaded"])
+                self.assertEqual(health["model_version"], "v2")
+                self.assertEqual(health["default_profile"], "pooled")
+                self.assertAlmostEqual(health["temperature"], 0.6095, places=3)
+
+                # With Grad-CAM + V2 Anomaly & Trust overlays
+                r_cam = client.post(
+                    "/api/image/predict",
+                    files={"file": ("face.png", _make_png_bytes(224, 224), "image/png")},
+                    data={"include_gradcam": "true"},
+                )
+                self.assertEqual(r_cam.status_code, 200)
+                body = r_cam.json()
+                self.assertEqual(body["model_version"], "v2")
+                self.assertEqual(body["threshold_profile"], "pooled")
+                self.assertEqual(body["decision_threshold"], 0.5881)
+                self.assertIn(body["domain_tag"], iv2.DOMAIN_NAMES)
+                self.assertEqual(set(body["domain_probabilities"].keys()), set(iv2.DOMAIN_NAMES))
+                self.assertIsNotNone(body["confidence_score"])
+                self.assertTrue(body["visuals"]["full_anomaly_png"].startswith("data:image/webp;base64,"))
+                self.assertTrue(body["visuals"]["full_confidence_png"].startswith("data:image/webp;base64,"))
+                self.assertTrue(body["visuals"]["face_anomaly_png"].startswith("data:image/webp;base64,"))
+                self.assertTrue(body["visuals"]["face_confidence_png"].startswith("data:image/webp;base64,"))
+
+                # Without Grad-CAM (fast forward path)
+                r_fast = client.post(
+                    "/api/image/predict",
+                    files={"file": ("face.png", _make_png_bytes(224, 224), "image/png")},
+                    data={"include_gradcam": "false"},
+                )
+                self.assertEqual(r_fast.status_code, 200)
+                fast_body = r_fast.json()
+                self.assertEqual(fast_body["model_version"], "v2")
+                self.assertIsNone(fast_body["visuals"]["full_anomaly_png"])
+                self.assertIn(fast_body["domain_tag"], iv2.DOMAIN_NAMES)
 
 
 if __name__ == "__main__":

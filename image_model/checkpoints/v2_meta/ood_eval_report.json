@@ -1,0 +1,703 @@
+{
+  "checkpoint": "/kaggle/input/notebooks/ramsaikoravi/image-model-v2/v2_run/best_v2_robust.pth",
+  "elapsed_seconds": 1203.54,
+  "results": {
+    "celeb_df_v2_test": {
+      "skipped": 0,
+      "metrics": {
+        "count": 4144,
+        "real_count": 1424,
+        "fake_count": 2720,
+        "mean_real_prob_on_real": 0.5861414914860474,
+        "mean_real_prob_on_fake": 0.260977703431426,
+        "oracle_eer_threshold": 0.41075628995895386,
+        "at_05": {
+          "accuracy": 0.7644787644787645,
+          "real_recall": 0.6551966292134831,
+          "fake_recall": 0.8216911764705882,
+          "roc_auc": 0.824816692828817,
+          "eer": 0.2541288003965631
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.7475868725868726,
+          "real_recall": 0.7457865168539326,
+          "fake_recall": 0.7485294117647059,
+          "roc_auc": 0.824816692828817,
+          "eer": 0.2541288003965631
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.7437258687258688,
+          "real_recall": 0.7514044943820225,
+          "fake_recall": 0.7397058823529412,
+          "roc_auc": 0.824816692828817,
+          "eer": 0.2541288003965631
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.7461389961389961,
+          "real_recall": 0.7464887640449438,
+          "fake_recall": 0.7459558823529412,
+          "roc_auc": 0.824816692828817,
+          "eer": 0.2541288003965631
+        },
+        "per_fake_method_at_05": {
+          "Celeb-synthesis": {
+            "accuracy": 0.7644787644787645,
+            "real_recall": 0.6551966292134831,
+            "fake_recall": 0.8216911764705882,
+            "roc_auc": 0.824816692828817,
+            "eer": 0.2541288003965631
+          }
+        },
+        "video_level_mean": {
+          "count": 518,
+          "real_count": 178,
+          "fake_count": 340,
+          "mean_real_prob_on_real": 0.5861414914860474,
+          "mean_real_prob_on_fake": 0.260977703431426,
+          "oracle_eer_threshold": 0.40693591348826885,
+          "at_05": {
+            "accuracy": 0.8185328185328186,
+            "real_recall": 0.6853932584269663,
+            "fake_recall": 0.888235294117647,
+            "roc_auc": 0.8860707204230005,
+            "eer": 0.1795935228023794
+          },
+          "at_ffpp_pooled": {
+            "accuracy": 0.8185328185328186,
+            "real_recall": 0.8089887640449438,
+            "fake_recall": 0.8235294117647058,
+            "roc_auc": 0.8860707204230005,
+            "eer": 0.1795935228023794
+          },
+          "at_ffpp_c40": {
+            "accuracy": 0.8146718146718147,
+            "real_recall": 0.8202247191011236,
+            "fake_recall": 0.8117647058823529,
+            "roc_auc": 0.8860707204230005,
+            "eer": 0.1795935228023794
+          },
+          "at_oracle_eer": {
+            "accuracy": 0.8204633204633205,
+            "real_recall": 0.8202247191011236,
+            "fake_recall": 0.8205882352941176,
+            "roc_auc": 0.8860707204230005,
+            "eer": 0.1795935228023794
+          },
+          "per_fake_method_at_05": {
+            "Celeb-synthesis": {
+              "accuracy": 0.8185328185328186,
+              "real_recall": 0.6853932584269663,
+              "fake_recall": 0.888235294117647,
+              "roc_auc": 0.8860707204230005,
+              "eer": 0.1795935228023794
+            }
+          }
+        },
+        "video_level_max_risk": {
+          "count": 518,
+          "real_count": 178,
+          "fake_count": 340,
+          "mean_real_prob_on_real": 0.34102285211759337,
+          "mean_real_prob_on_fake": 0.09076876085566576,
+          "oracle_eer_threshold": 0.11476478725671768,
+          "at_05": {
+            "accuracy": 0.7413127413127413,
+            "real_recall": 0.2696629213483146,
+            "fake_recall": 0.9882352941176471,
+            "roc_auc": 0.837888301387971,
+            "eer": 0.24712491738268344
+          },
+          "at_ffpp_pooled": {
+            "accuracy": 0.7722007722007722,
+            "real_recall": 0.38202247191011235,
+            "fake_recall": 0.9764705882352941,
+            "roc_auc": 0.837888301387971,
+            "eer": 0.24712491738268344
+          },
+          "at_ffpp_c40": {
+            "accuracy": 0.7702702702702703,
+            "real_recall": 0.38764044943820225,
+            "fake_recall": 0.9705882352941176,
+            "roc_auc": 0.837888301387971,
+            "eer": 0.24712491738268344
+          },
+          "at_oracle_eer": {
+            "accuracy": 0.752895752895753,
+            "real_recall": 0.7528089887640449,
+            "fake_recall": 0.7529411764705882,
+            "roc_auc": 0.837888301387971,
+            "eer": 0.24712491738268344
+          },
+          "per_fake_method_at_05": {
+            "Celeb-synthesis": {
+              "accuracy": 0.7413127413127413,
+              "real_recall": 0.2696629213483146,
+              "fake_recall": 0.9882352941176471,
+              "roc_auc": 0.837888301387971,
+              "eer": 0.24712491738268344
+            }
+          }
+        }
+      }
+    },
+    "dfdc": {
+      "skipped": 0,
+      "metrics": {
+        "count": 536,
+        "real_count": 96,
+        "fake_count": 440,
+        "mean_real_prob_on_real": 0.7383651619311422,
+        "mean_real_prob_on_fake": 0.4260169798338955,
+        "oracle_eer_threshold": 0.6776873469352722,
+        "at_05": {
+          "accuracy": 0.6268656716417911,
+          "real_recall": 0.8645833333333334,
+          "fake_recall": 0.575,
+          "roc_auc": 0.7919034090909092,
+          "eer": 0.2826704545454546
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.5671641791044776,
+          "real_recall": 0.8958333333333334,
+          "fake_recall": 0.4954545454545455,
+          "roc_auc": 0.7919034090909092,
+          "eer": 0.2826704545454546
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.5615671641791045,
+          "real_recall": 0.90625,
+          "fake_recall": 0.4863636363636364,
+          "roc_auc": 0.7919034090909092,
+          "eer": 0.2826704545454546
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.7164179104477612,
+          "real_recall": 0.71875,
+          "fake_recall": 0.7159090909090909,
+          "roc_auc": 0.7919034090909092,
+          "eer": 0.2826704545454546
+        },
+        "per_fake_method_at_05": {
+          "non_paired_fake": {
+            "accuracy": 0.6447368421052632,
+            "real_recall": 0.8645833333333334,
+            "fake_recall": 0.5861111111111111,
+            "roc_auc": 0.8006655092592592,
+            "eer": 0.2729166666666667
+          },
+          "paired_fake": {
+            "accuracy": 0.7102272727272727,
+            "real_recall": 0.8645833333333334,
+            "fake_recall": 0.525,
+            "roc_auc": 0.7524739583333334,
+            "eer": 0.30104166666666665
+          }
+        },
+        "video_level_mean": {
+          "count": 67,
+          "real_count": 12,
+          "fake_count": 55,
+          "mean_real_prob_on_real": 0.7383651619311422,
+          "mean_real_prob_on_fake": 0.4260169798338955,
+          "oracle_eer_threshold": 0.6404731683433056,
+          "at_05": {
+            "accuracy": 0.6417910447761194,
+            "real_recall": 0.9166666666666666,
+            "fake_recall": 0.5818181818181818,
+            "roc_auc": 0.8469696969696969,
+            "eer": 0.25227272727272726
+          },
+          "at_ffpp_pooled": {
+            "accuracy": 0.5522388059701493,
+            "real_recall": 0.9166666666666666,
+            "fake_recall": 0.4727272727272727,
+            "roc_auc": 0.8469696969696969,
+            "eer": 0.25227272727272726
+          },
+          "at_ffpp_c40": {
+            "accuracy": 0.5373134328358209,
+            "real_recall": 0.9166666666666666,
+            "fake_recall": 0.45454545454545453,
+            "roc_auc": 0.8469696969696969,
+            "eer": 0.25227272727272726
+          },
+          "at_oracle_eer": {
+            "accuracy": 0.746268656716418,
+            "real_recall": 0.75,
+            "fake_recall": 0.7454545454545455,
+            "roc_auc": 0.8469696969696969,
+            "eer": 0.25227272727272726
+          },
+          "per_fake_method_at_05": {
+            "non_paired_fake": {
+              "accuracy": 0.6491228070175439,
+              "real_recall": 0.9166666666666666,
+              "fake_recall": 0.5777777777777777,
+              "roc_auc": 0.8574074074074074,
+              "eer": 0.24722222222222223
+            },
+            "paired_fake": {
+              "accuracy": 0.7727272727272727,
+              "real_recall": 0.9166666666666666,
+              "fake_recall": 0.6,
+              "roc_auc": 0.8000000000000002,
+              "eer": 0.225
+            }
+          }
+        },
+        "video_level_max_risk": {
+          "count": 67,
+          "real_count": 12,
+          "fake_count": 55,
+          "mean_real_prob_on_real": 0.5317973736673594,
+          "mean_real_prob_on_fake": 0.20079391381110656,
+          "oracle_eer_threshold": 0.3757064640522003,
+          "at_05": {
+            "accuracy": 0.8208955223880597,
+            "real_recall": 0.5833333333333334,
+            "fake_recall": 0.8727272727272727,
+            "roc_auc": 0.8424242424242424,
+            "eer": 0.23409090909090907
+          },
+          "at_ffpp_pooled": {
+            "accuracy": 0.7910447761194029,
+            "real_recall": 0.6666666666666666,
+            "fake_recall": 0.8181818181818182,
+            "roc_auc": 0.8424242424242424,
+            "eer": 0.23409090909090907
+          },
+          "at_ffpp_c40": {
+            "accuracy": 0.8059701492537313,
+            "real_recall": 0.75,
+            "fake_recall": 0.8181818181818182,
+            "roc_auc": 0.8424242424242424,
+            "eer": 0.23409090909090907
+          },
+          "at_oracle_eer": {
+            "accuracy": 0.7761194029850746,
+            "real_recall": 0.75,
+            "fake_recall": 0.7818181818181819,
+            "roc_auc": 0.8424242424242424,
+            "eer": 0.23409090909090907
+          },
+          "per_fake_method_at_05": {
+            "non_paired_fake": {
+              "accuracy": 0.8245614035087719,
+              "real_recall": 0.5833333333333334,
+              "fake_recall": 0.8888888888888888,
+              "roc_auc": 0.8574074074074074,
+              "eer": 0.2361111111111111
+            },
+            "paired_fake": {
+              "accuracy": 0.6818181818181818,
+              "real_recall": 0.5833333333333334,
+              "fake_recall": 0.8,
+              "roc_auc": 0.775,
+              "eer": 0.18333333333333332
+            }
+          }
+        }
+      }
+    },
+    "forgerynet_raw": {
+      "skipped": 0,
+      "metrics": {
+        "count": 2000,
+        "real_count": 1000,
+        "fake_count": 1000,
+        "mean_real_prob_on_real": 0.731678893584758,
+        "mean_real_prob_on_fake": 0.24490829955972732,
+        "oracle_eer_threshold": 0.4623516798019409,
+        "at_05": {
+          "accuracy": 0.8335,
+          "real_recall": 0.794,
+          "fake_recall": 0.873,
+          "roc_auc": 0.9212460000000001,
+          "eer": 0.16900000000000004
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.822,
+          "real_recall": 0.874,
+          "fake_recall": 0.77,
+          "roc_auc": 0.9212460000000001,
+          "eer": 0.16900000000000004
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.8165,
+          "real_recall": 0.882,
+          "fake_recall": 0.751,
+          "roc_auc": 0.9212460000000001,
+          "eer": 0.16900000000000004
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.831,
+          "real_recall": 0.831,
+          "fake_recall": 0.831,
+          "roc_auc": 0.9212460000000001,
+          "eer": 0.16900000000000004
+        },
+        "per_fake_method_at_05": {
+          "ForgeryNet": {
+            "accuracy": 0.8335,
+            "real_recall": 0.794,
+            "fake_recall": 0.873,
+            "roc_auc": 0.9212460000000001,
+            "eer": 0.16900000000000004
+          }
+        }
+      }
+    },
+    "forgerynet_luma_matched": {
+      "skipped": 0,
+      "metrics": {
+        "count": 2000,
+        "real_count": 1000,
+        "fake_count": 1000,
+        "mean_real_prob_on_real": 0.7176971259154379,
+        "mean_real_prob_on_fake": 0.25140876991208644,
+        "oracle_eer_threshold": 0.4561675190925598,
+        "at_05": {
+          "accuracy": 0.8255,
+          "real_recall": 0.784,
+          "fake_recall": 0.867,
+          "roc_auc": 0.913257,
+          "eer": 0.17800000000000002
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.8135,
+          "real_recall": 0.864,
+          "fake_recall": 0.763,
+          "roc_auc": 0.913257,
+          "eer": 0.17800000000000002
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.809,
+          "real_recall": 0.876,
+          "fake_recall": 0.742,
+          "roc_auc": 0.913257,
+          "eer": 0.17800000000000002
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.8225,
+          "real_recall": 0.823,
+          "fake_recall": 0.822,
+          "roc_auc": 0.913257,
+          "eer": 0.17800000000000002
+        },
+        "per_fake_method_at_05": {
+          "ForgeryNet": {
+            "accuracy": 0.8255,
+            "real_recall": 0.784,
+            "fake_recall": 0.867,
+            "roc_auc": 0.913257,
+            "eer": 0.17800000000000002
+          }
+        }
+      }
+    },
+    "ffpp_c0_clean": {
+      "skipped": 0,
+      "metrics": {
+        "count": 750,
+        "real_count": 375,
+        "fake_count": 375,
+        "mean_real_prob_on_real": 0.7722043600976467,
+        "mean_real_prob_on_fake": 0.036198123040298624,
+        "oracle_eer_threshold": 0.14820894598960876,
+        "at_05": {
+          "accuracy": 0.9053333333333333,
+          "real_recall": 0.8373333333333334,
+          "fake_recall": 0.9733333333333334,
+          "roc_auc": 0.9867733333333333,
+          "eer": 0.04800000000000002
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.924,
+          "real_recall": 0.8826666666666667,
+          "fake_recall": 0.9653333333333334,
+          "roc_auc": 0.9867733333333333,
+          "eer": 0.04800000000000002
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.9253333333333333,
+          "real_recall": 0.8853333333333333,
+          "fake_recall": 0.9653333333333334,
+          "roc_auc": 0.9867733333333333,
+          "eer": 0.04800000000000002
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.952,
+          "real_recall": 0.952,
+          "fake_recall": 0.952,
+          "roc_auc": 0.9867733333333333,
+          "eer": 0.04800000000000002
+        },
+        "per_fake_method_at_05": {
+          "Deepfakes": {
+            "accuracy": 0.8644444444444445,
+            "real_recall": 0.8373333333333334,
+            "fake_recall": 1.0,
+            "roc_auc": 0.9967999999999999,
+            "eer": 0.037333333333333316
+          },
+          "Face2Face": {
+            "accuracy": 0.8577777777777778,
+            "real_recall": 0.8373333333333334,
+            "fake_recall": 0.96,
+            "roc_auc": 0.9823644444444446,
+            "eer": 0.053333333333333344
+          },
+          "FaceShifter": {
+            "accuracy": 0.8644444444444445,
+            "real_recall": 0.8373333333333334,
+            "fake_recall": 1.0,
+            "roc_auc": 0.9971555555555556,
+            "eer": 0.026666666666666644
+          },
+          "FaceSwap": {
+            "accuracy": 0.8644444444444445,
+            "real_recall": 0.8373333333333334,
+            "fake_recall": 1.0,
+            "roc_auc": 0.9959466666666668,
+            "eer": 0.037333333333333316
+          },
+          "NeuralTextures": {
+            "accuracy": 0.8488888888888889,
+            "real_recall": 0.8373333333333334,
+            "fake_recall": 0.9066666666666666,
+            "roc_auc": 0.9616,
+            "eer": 0.12
+          }
+        }
+      }
+    },
+    "ffpp_c0_jpeg_q50": {
+      "skipped": 0,
+      "metrics": {
+        "count": 750,
+        "real_count": 375,
+        "fake_count": 375,
+        "mean_real_prob_on_real": 0.7525113362570603,
+        "mean_real_prob_on_fake": 0.08387832321723303,
+        "oracle_eer_threshold": 0.3199176490306854,
+        "at_05": {
+          "accuracy": 0.8986666666666666,
+          "real_recall": 0.8426666666666667,
+          "fake_recall": 0.9546666666666667,
+          "roc_auc": 0.9728284444444444,
+          "eer": 0.08533333333333334
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.9026666666666666,
+          "real_recall": 0.872,
+          "fake_recall": 0.9333333333333333,
+          "roc_auc": 0.9728284444444444,
+          "eer": 0.08533333333333334
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.9066666666666666,
+          "real_recall": 0.88,
+          "fake_recall": 0.9333333333333333,
+          "roc_auc": 0.9728284444444444,
+          "eer": 0.08533333333333334
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.9146666666666666,
+          "real_recall": 0.9146666666666666,
+          "fake_recall": 0.9146666666666666,
+          "roc_auc": 0.9728284444444444,
+          "eer": 0.08533333333333334
+        },
+        "per_fake_method_at_05": {
+          "Deepfakes": {
+            "accuracy": 0.86,
+            "real_recall": 0.8426666666666667,
+            "fake_recall": 0.9466666666666667,
+            "roc_auc": 0.978168888888889,
+            "eer": 0.07866666666666669
+          },
+          "Face2Face": {
+            "accuracy": 0.86,
+            "real_recall": 0.8426666666666667,
+            "fake_recall": 0.9466666666666667,
+            "roc_auc": 0.9805511111111112,
+            "eer": 0.053333333333333344
+          },
+          "FaceShifter": {
+            "accuracy": 0.8666666666666667,
+            "real_recall": 0.8426666666666667,
+            "fake_recall": 0.9866666666666667,
+            "roc_auc": 0.9886222222222222,
+            "eer": 0.04133333333333332
+          },
+          "FaceSwap": {
+            "accuracy": 0.8688888888888889,
+            "real_recall": 0.8426666666666667,
+            "fake_recall": 1.0,
+            "roc_auc": 0.9840711111111111,
+            "eer": 0.06666666666666665
+          },
+          "NeuralTextures": {
+            "accuracy": 0.8511111111111112,
+            "real_recall": 0.8426666666666667,
+            "fake_recall": 0.8933333333333333,
+            "roc_auc": 0.9327288888888888,
+            "eer": 0.14666666666666664
+          }
+        }
+      }
+    },
+    "ffpp_c0_jpeg_q30": {
+      "skipped": 0,
+      "metrics": {
+        "count": 750,
+        "real_count": 375,
+        "fake_count": 375,
+        "mean_real_prob_on_real": 0.7286085552970568,
+        "mean_real_prob_on_fake": 0.1300390701505045,
+        "oracle_eer_threshold": 0.35214608907699585,
+        "at_05": {
+          "accuracy": 0.8653333333333333,
+          "real_recall": 0.808,
+          "fake_recall": 0.9226666666666666,
+          "roc_auc": 0.9567857777777778,
+          "eer": 0.11199999999999999
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.8786666666666667,
+          "real_recall": 0.8506666666666667,
+          "fake_recall": 0.9066666666666666,
+          "roc_auc": 0.9567857777777778,
+          "eer": 0.11199999999999999
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.8826666666666667,
+          "real_recall": 0.8586666666666667,
+          "fake_recall": 0.9066666666666666,
+          "roc_auc": 0.9567857777777778,
+          "eer": 0.11199999999999999
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.888,
+          "real_recall": 0.888,
+          "fake_recall": 0.888,
+          "roc_auc": 0.9567857777777778,
+          "eer": 0.11199999999999999
+        },
+        "per_fake_method_at_05": {
+          "Deepfakes": {
+            "accuracy": 0.8333333333333334,
+            "real_recall": 0.808,
+            "fake_recall": 0.96,
+            "roc_auc": 0.9769244444444445,
+            "eer": 0.053333333333333344
+          },
+          "Face2Face": {
+            "accuracy": 0.8333333333333334,
+            "real_recall": 0.808,
+            "fake_recall": 0.96,
+            "roc_auc": 0.9760000000000002,
+            "eer": 0.07733333333333334
+          },
+          "FaceShifter": {
+            "accuracy": 0.84,
+            "real_recall": 0.808,
+            "fake_recall": 1.0,
+            "roc_auc": 0.9844622222222222,
+            "eer": 0.07733333333333334
+          },
+          "FaceSwap": {
+            "accuracy": 0.8288888888888889,
+            "real_recall": 0.808,
+            "fake_recall": 0.9333333333333333,
+            "roc_auc": 0.9610311111111112,
+            "eer": 0.10666666666666669
+          },
+          "NeuralTextures": {
+            "accuracy": 0.8,
+            "real_recall": 0.808,
+            "fake_recall": 0.76,
+            "roc_auc": 0.8854755555555556,
+            "eer": 0.2026666666666667
+          }
+        }
+      }
+    },
+    "ffpp_c0_whatsapp_sim": {
+      "skipped": 0,
+      "metrics": {
+        "count": 750,
+        "real_count": 375,
+        "fake_count": 375,
+        "mean_real_prob_on_real": 0.5982292595754067,
+        "mean_real_prob_on_fake": 0.1768165620174259,
+        "oracle_eer_threshold": 0.3589707612991333,
+        "at_05": {
+          "accuracy": 0.7746666666666666,
+          "real_recall": 0.6506666666666666,
+          "fake_recall": 0.8986666666666666,
+          "roc_auc": 0.8942648888888889,
+          "eer": 0.17333333333333334
+        },
+        "at_ffpp_pooled": {
+          "accuracy": 0.808,
+          "real_recall": 0.7653333333333333,
+          "fake_recall": 0.8506666666666667,
+          "roc_auc": 0.8942648888888889,
+          "eer": 0.17333333333333334
+        },
+        "at_ffpp_c40": {
+          "accuracy": 0.8093333333333333,
+          "real_recall": 0.776,
+          "fake_recall": 0.8426666666666667,
+          "roc_auc": 0.8942648888888889,
+          "eer": 0.17333333333333334
+        },
+        "at_oracle_eer": {
+          "accuracy": 0.8266666666666667,
+          "real_recall": 0.8266666666666667,
+          "fake_recall": 0.8266666666666667,
+          "roc_auc": 0.8942648888888889,
+          "eer": 0.17333333333333334
+        },
+        "per_fake_method_at_05": {
+          "Deepfakes": {
+            "accuracy": 0.7,
+            "real_recall": 0.6506666666666666,
+            "fake_recall": 0.9466666666666667,
+            "roc_auc": 0.9473422222222222,
+            "eer": 0.1333333333333333
+          },
+          "Face2Face": {
+            "accuracy": 0.6933333333333334,
+            "real_recall": 0.6506666666666666,
+            "fake_recall": 0.9066666666666666,
+            "roc_auc": 0.8954666666666667,
+            "eer": 0.16000000000000003
+          },
+          "FaceShifter": {
+            "accuracy": 0.7044444444444444,
+            "real_recall": 0.6506666666666666,
+            "fake_recall": 0.9733333333333334,
+            "roc_auc": 0.9409777777777778,
+            "eer": 0.10666666666666669
+          },
+          "FaceSwap": {
+            "accuracy": 0.7,
+            "real_recall": 0.6506666666666666,
+            "fake_recall": 0.9466666666666667,
+            "roc_auc": 0.9182933333333332,
+            "eer": 0.14666666666666664
+          },
+          "NeuralTextures": {
+            "accuracy": 0.6622222222222223,
+            "real_recall": 0.6506666666666666,
+            "fake_recall": 0.72,
+            "roc_auc": 0.7692800000000001,
+            "eer": 0.296
+          }
+        }
+      }
+    }
+  }
+}

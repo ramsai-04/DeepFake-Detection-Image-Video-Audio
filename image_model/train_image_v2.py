@@ -20,6 +20,7 @@ import json
 import math
 import os
 import random
+import shutil
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -50,10 +51,12 @@ from v2_data_pipeline import (
     MultiSourceV2Dataset,
     MultiSourceV2Sampler,
     V2SampleRecord,
+    _stratified_balance_records,
     ensure_face_box_cache,
     load_ffpp_v2_records,
     load_forgerynet_v2_records,
     load_full_synthetic_v2_records,
+    prepare_full_synth_splits,
 )
 
 
@@ -333,8 +336,18 @@ def calibrate_temperature_on_logits(
     }
 
 
+def _metrics_from_rows(rows: Sequence[Tuple[int, float, float, float, str]]) -> Dict[str, float]:
+    if not rows:
+        return {"accuracy": 0.0, "real_recall": 0.0, "fake_recall": 0.0, "roc_auc": 0.0, "eer": 1.0, "ece": 0.0}
+    labels_np = np.array([r[0] for r in rows], dtype=np.int64)
+    real_probs_np = np.array([r[3] for r in rows], dtype=np.float64)
+    metrics = compute_binary_metrics(labels_np, real_probs_np, threshold=0.5)
+    metrics["ece"] = compute_ece(labels_np, real_probs_np)
+    return metrics
+
+
 @torch.no_grad()
-def evaluate_v2_dataset(
+def evaluate_v2_dataset_grouped(
     model: nn.Module,
     dataset: MultiSourceV2Dataset,
     device: torch.device,
@@ -342,8 +355,8 @@ def evaluate_v2_dataset(
     dctx: Optional[DistributedContext] = None,
     num_workers: int = 0,
     pin_memory: bool = False,
-) -> Tuple[Dict[str, float], torch.Tensor, torch.Tensor]:
-    """Run sharded validation across 1 or N GPUs and return `(metrics, all_logits_cpu, all_labels_cpu)`."""
+) -> Tuple[Dict[str, float], Dict[str, Dict[str, float]], torch.Tensor, torch.Tensor]:
+    """Run sharded validation returning overall metrics, domain-grouped metrics, logits, and labels."""
     ctx = dctx or DistributedContext()
     model.eval()
     if ctx.is_distributed:
@@ -360,10 +373,10 @@ def evaluate_v2_dataset(
         pin_memory=pin_memory,
     )
 
-    local_rows: List[Tuple[int, float, float, float]] = []
+    local_rows: List[Tuple[int, float, float, float, str]] = []
     use_amp = device.type == "cuda"
     for batch in loader:
-        full_t, face_t, has_face_t, labels_t, _dom_t, _fm, _cm, _srcs = batch
+        full_t, face_t, has_face_t, labels_t, _dom_t, _fm, _cm, srcs = batch
         full_t = full_t.to(device, non_blocking=True)
         face_t = face_t.to(device, non_blocking=True)
         has_face_t = has_face_t.to(device, non_blocking=True)
@@ -371,32 +384,60 @@ def evaluate_v2_dataset(
             out = model(full_t, face_t, has_face_t)
         logits_cpu = out["logits"].detach().float().cpu()  # type: ignore[union-attr]
         probs_cpu = out["real_prob"].detach().float().cpu()  # type: ignore[union-attr]
-        for l_val, l0, l1, rp in zip(
+        for l_val, l0, l1, rp, src_val in zip(
             labels_t.tolist(),
             logits_cpu[:, 0].tolist(),
             logits_cpu[:, 1].tolist(),
             probs_cpu.tolist(),
+            srcs,
         ):
-            local_rows.append((int(l_val), float(l0), float(l1), float(rp)))
+            local_rows.append((int(l_val), float(l0), float(l1), float(rp), str(src_val)))
 
     gathered = _all_gather_json_obj(local_rows, device, ctx)
-    merged: List[Tuple[int, float, float, float]] = []
+    merged: List[Tuple[int, float, float, float, str]] = []
     for part in gathered:
         merged.extend(part)  # type: ignore[arg-type]
 
     if not merged:
-        return (
-            {"accuracy": 0.0, "real_recall": 0.0, "fake_recall": 0.0, "roc_auc": 0.0, "eer": 1.0, "ece": 0.0},
-            torch.zeros((0, 2), dtype=torch.float32),
-            torch.zeros((0,), dtype=torch.long),
-        )
+        empty_m = {"accuracy": 0.0, "real_recall": 0.0, "fake_recall": 0.0, "roc_auc": 0.0, "eer": 1.0, "ece": 0.0}
+        return empty_m, {}, torch.zeros((0, 2), dtype=torch.float32), torch.zeros((0,), dtype=torch.long)
 
     labels_np = np.array([r[0] for r in merged], dtype=np.int64)
     logits_t = torch.tensor([[r[1], r[2]] for r in merged], dtype=torch.float32)
-    real_probs_np = np.array([r[3] for r in merged], dtype=np.float64)
-    metrics = compute_binary_metrics(labels_np, real_probs_np, threshold=0.5)
-    metrics["ece"] = compute_ece(labels_np, real_probs_np)
-    return metrics, logits_t, torch.from_numpy(labels_np)
+    metrics = _metrics_from_rows(merged)
+
+    face_rows = [r for r in merged if not r[4].startswith("full_synth")]
+    synth_rows = [r for r in merged if r[4].startswith("full_synth")]
+    groups: Dict[str, Dict[str, float]] = {}
+    if face_rows:
+        groups["face_domain"] = _metrics_from_rows(face_rows)
+    if synth_rows:
+        groups["full_synth"] = _metrics_from_rows(synth_rows)
+
+    return metrics, groups, logits_t, torch.from_numpy(labels_np)
+
+
+@torch.no_grad()
+def evaluate_v2_dataset(
+    model: nn.Module,
+    dataset: MultiSourceV2Dataset,
+    device: torch.device,
+    batch_size: int = 24,
+    dctx: Optional[DistributedContext] = None,
+    num_workers: int = 0,
+    pin_memory: bool = False,
+) -> Tuple[Dict[str, float], torch.Tensor, torch.Tensor]:
+    """Run sharded validation across 1 or N GPUs and return `(metrics, all_logits_cpu, all_labels_cpu)`."""
+    metrics, _groups, logits_t, labels_t = evaluate_v2_dataset_grouped(
+        model,
+        dataset,
+        device=device,
+        batch_size=batch_size,
+        dctx=dctx,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+    )
+    return metrics, logits_t, labels_t
 
 
 def _split_forgerynet_train_vs_holdout(
@@ -560,30 +601,57 @@ def train_v2_pipeline(args: argparse.Namespace) -> None:
             raw_fnet_tr, max_val_holdout=int(cfg["max_val_fnet_holdout"]), seed=seed
         )
 
-    # 3. Optional Phase-2 Full-Synthetic AI Dataset (`GenImage / SDXL / Flux`)
+    # 3. Optional Phase-2 Full-Synthetic AI Datasets (`DeepDetect-2025 / AI-vs-Human / AIGCTrace-Mix / GenImage`)
+    synth_roots: List[str] = []
+    for cand_r in [args.full_synth_root] + list(getattr(args, "full_synth_roots", []) or []):
+        if cand_r and os.path.isdir(cand_r) and os.path.abspath(cand_r) not in {os.path.abspath(x) for x in synth_roots}:
+            synth_roots.append(cand_r)
+
+    z_mode = str(getattr(args, "full_synth_zero_is_real", "auto")).lower()
+    zero_is_real_opt: Optional[bool] = True if z_mode == "true" else (False if z_mode == "false" else None)
+
     synth_train: List[V2SampleRecord] = []
     synth_val: List[V2SampleRecord] = []
-    if args.full_synth_root and os.path.isdir(args.full_synth_root):
-        synth_train = load_full_synthetic_v2_records(args.full_synth_root, allowed_splits=("train",))
-        synth_val = _subsample_balanced(
-            load_full_synthetic_v2_records(args.full_synth_root, allowed_splits=("val", "validation")),
-            400,
+    if synth_roots:
+        synth_train, synth_val = prepare_full_synth_splits(
+            synth_roots,
+            max_train_per_root=int(args.max_synth_train_per_root),
+            max_val_total=int(args.max_synth_val),
             seed=seed,
+            numeric_zero_is_real=zero_is_real_opt,
         )
 
-    # 4. Build/Reuse Lightweight Face Box Cache (~2 MB JSON) for native ForgeryNet + clean c0 Real SBI sources
+    # 4. Build/Reuse Lightweight Writable Face Box Cache in `working_dir` (never write to read-only `/kaggle/input`)
     box_cache_path = os.path.join(working_dir, "v2_face_boxes_cache.json")
+    seed_box_cache: Optional[str] = None
     if args.face_box_cache and os.path.isfile(args.face_box_cache):
-        box_cache_path = args.face_box_cache
-    elif not os.path.isfile(box_cache_path) and args.resume_from and os.path.isfile(args.resume_from):
-        prior_boxes = os.path.join(os.path.dirname(args.resume_from), "v2_face_boxes_cache.json")
-        if os.path.isfile(prior_boxes) and _is_main(dctx):
-            import shutil
+        seed_box_cache = args.face_box_cache
+    elif args.resume_from and os.path.isfile(args.resume_from):
+        cand_boxes = os.path.join(os.path.dirname(args.resume_from), "v2_face_boxes_cache.json")
+        if os.path.isfile(cand_boxes):
+            seed_box_cache = cand_boxes
+    elif args.init_weights_from and os.path.isfile(args.init_weights_from):
+        cand_boxes = os.path.join(os.path.dirname(args.init_weights_from), "v2_face_boxes_cache.json")
+        if os.path.isfile(cand_boxes):
+            seed_box_cache = cand_boxes
 
-            shutil.copy2(prior_boxes, box_cache_path)
+    if (
+        _is_main(dctx)
+        and seed_box_cache is not None
+        and not os.path.isfile(box_cache_path)
+        and os.path.abspath(seed_box_cache) != os.path.abspath(box_cache_path)
+    ):
+        shutil.copy2(seed_box_cache, box_cache_path)
+        print(f"[FaceBoxCache] Seeded writable box cache from {seed_box_cache}", flush=True)
     _barrier(dctx)
+
     c0_real_train = [r for r in ff_train if r.tier == "c0" and r.label == REAL_INDEX]
-    need_box_records = fnet_train + fnet_holdout_val + c0_real_train
+    synth_scan_list: List[V2SampleRecord] = []
+    if args.scan_synth_face_boxes and (synth_train or synth_val):
+        synth_scan_list = list(synth_val) + _stratified_balance_records(
+            synth_train, max_total=int(args.max_synth_face_scan), seed=seed + 55
+        )
+    need_box_records = fnet_train + fnet_holdout_val + c0_real_train + synth_scan_list
     if need_box_records and not args.skip_face_box_scan:
         ext = PortraitSafeFaceExtractor(device=device)
         ensure_face_box_cache(
@@ -595,6 +663,16 @@ def train_v2_pipeline(args: argparse.Namespace) -> None:
             world_size=dctx.world_size,
         )
         del ext
+    elif need_box_records and os.path.isfile(box_cache_path):
+        # Populate existing boxes silently without running MTCNN when `--skip-face-box-scan` is passed
+        ensure_face_box_cache(
+            need_box_records,
+            cache_json_path=box_cache_path,
+            device=None,
+            extractor=None,
+            rank=dctx.rank,
+            world_size=dctx.world_size,
+        )
 
     # Give FF++ cached Real/Fake pairs `has_face=True` and keep SBI strictly on records with verified boxes
     all_train = ff_train + fnet_train + synth_train
@@ -847,26 +925,40 @@ def train_v2_pipeline(args: argparse.Namespace) -> None:
         if should_stop:
             break
 
-        # End-of-Epoch Dual Validation (`clean` + `laundered`)
-        val_clean_m, val_clean_logits, val_clean_labels = evaluate_v2_dataset(
+        # End-of-Epoch Dual Validation (`clean` [broken down by Face vs Full-AI] + `laundered`)
+        val_clean_m, val_clean_groups, val_clean_logits, val_clean_labels = evaluate_v2_dataset_grouped(
             model, val_clean_ds, device, batch_size=int(cfg["val_batch_size"]), dctx=dctx, num_workers=num_workers, pin_memory=pin_mem
         )
-        val_laun_m, val_laun_logits, val_laun_labels = evaluate_v2_dataset(
+        val_laun_m, _val_laun_groups, val_laun_logits, val_laun_labels = evaluate_v2_dataset_grouped(
             model, val_launder_ds, device, batch_size=int(cfg["val_batch_size"]), dctx=dctx, num_workers=num_workers, pin_memory=pin_mem
         )
-        robust_score = 0.5 * val_clean_m["roc_auc"] + 0.5 * val_laun_m["roc_auc"]
+        if "face_domain" in val_clean_groups and "full_synth" in val_clean_groups:
+            fc_auc = val_clean_groups["face_domain"]["roc_auc"]
+            sy_auc = val_clean_groups["full_synth"]["roc_auc"]
+            robust_score = 0.35 * fc_auc + 0.35 * sy_auc + 0.30 * val_laun_m["roc_auc"]
+        else:
+            robust_score = 0.5 * val_clean_m["roc_auc"] + 0.5 * val_laun_m["roc_auc"]
 
         if _is_main(dctx):
             row_hist = {
                 "epoch": epoch + 1,
                 "robust_score": robust_score,
                 "val_clean": val_clean_m,
+                "val_clean_groups": val_clean_groups,
                 "val_laundered": val_laun_m,
             }
             history.append(row_hist)
             atomic_json_save(history_path, history)
+            group_msg = ""
+            if "face_domain" in val_clean_groups and "full_synth" in val_clean_groups:
+                fm = val_clean_groups["face_domain"]
+                sm = val_clean_groups["full_synth"]
+                group_msg = (
+                    f" [face={fm['roc_auc']:.4f}/acc={fm['accuracy']:.4f}, "
+                    f"synth={sm['roc_auc']:.4f}/acc={sm['accuracy']:.4f}]"
+                )
             print(
-                f"[Val Ep {epoch + 1}] clean(AUC={val_clean_m['roc_auc']:.4f}, Acc@0.5={val_clean_m['accuracy']:.4f}, ECE={val_clean_m['ece']:.4f}) "
+                f"[Val Ep {epoch + 1}] clean(AUC={val_clean_m['roc_auc']:.4f}, Acc@0.5={val_clean_m['accuracy']:.4f}, ECE={val_clean_m['ece']:.4f}){group_msg} "
                 f"| launder(AUC={val_laun_m['roc_auc']:.4f}, Acc@0.5={val_laun_m['accuracy']:.4f}) | robust={robust_score:.4f}",
                 flush=True,
             )
@@ -931,6 +1023,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--ffpp-data-root", default="/kaggle/input/datasets/ramsaikoravi/ffpp-c0-gold-standard-benchmark")
     p.add_argument("--forgerynet-root", default="/kaggle/input/datasets/ramsaikoravi/forgerynet-gold-standard-benchmark")
     p.add_argument("--full-synth-root", default="")
+    p.add_argument("--full-synth-roots", nargs="*", default=[])
+    p.add_argument("--max-synth-train-per-root", type=int, default=16000)
+    p.add_argument("--max-synth-val", type=int, default=800)
+    p.add_argument("--scan-synth-face-boxes", action="store_true")
+    p.add_argument("--max-synth-face-scan", type=int, default=14000)
+    p.add_argument("--full-synth-zero-is-real", choices=("auto", "true", "false"), default="auto")
     p.add_argument("--cache-root", default="/kaggle/tmp/ffpp_cache")
     p.add_argument("--cache-search-dirs", nargs="+", default=["/kaggle/input"])
     p.add_argument("--face-box-cache", default="")

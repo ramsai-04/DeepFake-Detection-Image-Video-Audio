@@ -13,7 +13,7 @@
             <span class="brand-mark">DF</span>
             <span class="brand-text">
                 <strong>DEEPFAKE FORENSICS</strong>
-                <small>DINOv2 + EFFORT + MULTI-SPOT</small>
+                <small id="brand-subtitle">V2 HYBRID · 448PX SRM/FFT + EFFORT + CONFPOOL</small>
             </span>
         </a>
 
@@ -38,8 +38,10 @@
                 <p class="popover-title">Local Inference Engine</p>
                 <p id="engine-detail-msg" class="popover-copy">Contacting local API...</p>
                 <dl class="popover-meta">
+                    <div><dt>Architecture</dt><dd id="meta-arch">—</dd></div>
                     <div><dt>Device</dt><dd id="meta-device">—</dd></div>
                     <div><dt>Checkpoint</dt><dd id="meta-checkpoint">—</dd></div>
+                    <div><dt>Temp (T)</dt><dd id="meta-temp">—</dd></div>
                     <div><dt>Packages</dt><dd id="meta-deps">—</dd></div>
                 </dl>
             </div>
@@ -55,8 +57,8 @@
                     <p class="eyebrow">IMAGE AUTHENTICITY ANALYSIS</p>
                     <h1>Inspect an image<br>before you trust it.</h1>
                     <p class="upload-copy">
-                        Upload a photo to run dual-view facial analysis (Full Image + Face Crop)
-                        with calibrated thresholds and Grad-CAM heatmaps.
+                        Upload a photo to run dual-view forensic analysis (Full Image + Face Crop)
+                        with calibrated thresholds, Grad-CAM, and pixel Anomaly / Trust maps.
                     </p>
 
                     <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
@@ -84,7 +86,7 @@
 
                         <label class="toggle-field">
                             <input id="gradcam-toggle" type="checkbox" checked>
-                            <span>Generate Dual-View &amp; 4-Spot Grad-CAM heatmaps</span>
+                            <span id="gradcam-toggle-label">Generate Grad-CAM, Anomaly Map &amp; Trust Map overlays</span>
                         </label>
                     </div>
                     <p id="profile-hint" class="profile-hint">
@@ -111,7 +113,10 @@
                     <div class="view-tabs" role="tablist" aria-label="Heatmap inspection views">
                         <button class="view-tab is-active" type="button" data-view="original">Original + Face Box</button>
                         <button class="view-tab" type="button" data-view="full-cam">Full Grad-CAM</button>
-                        <button class="view-tab" type="button" data-view="face-cam">Face Crop Grad-CAM</button>
+                        <button class="view-tab" type="button" data-view="face-cam">Face Grad-CAM</button>
+                        <button class="view-tab" type="button" data-view="anomaly-map" hidden>Anomaly Map</button>
+                        <button class="view-tab" type="button" data-view="trust-map" hidden>Trust Map</button>
+                        <button class="view-tab" type="button" data-view="face-maps" hidden>Face Maps</button>
                         <button class="view-tab" type="button" data-view="spots">Multi-Spot (1–4)</button>
                     </div>
                     <div class="toolbar-actions">
@@ -145,7 +150,7 @@
 
             <div id="report-empty" class="report-empty">
                 <p>Upload an image on the left to inspect its manipulation likelihood, calibrated threshold boundary, detected face region, and Multi-Spot Grad-CAM heatmaps.</p>
-                <div class="metric-footnote">
+                <div id="metric-footnote" class="metric-footnote">
                     <strong>Benchmark Reference (best_c40.pth):</strong>
                     <ul>
                         <li>Raw (<code>c0</code>): <code>0.9909</code> AUC · <code>94.27%</code> Calibrated Acc</li>
@@ -178,10 +183,20 @@
                     <p id="cutoff-caption" class="cutoff-caption"></p>
                 </div>
 
+                <div id="v2-signals-block" class="v2-signals-block" hidden>
+                    <div class="prob-row">
+                        <span>Domain Router</span>
+                        <span id="domain-tag-badge" class="domain-badge">—</span>
+                    </div>
+                    <div id="domain-bars" class="domain-bars"></div>
+                </div>
+
                 <div class="face-summary">
                     <img id="sidebar-face-thumb" class="face-thumb" alt="Selected face crop" hidden>
                     <dl class="telemetry-list">
                         <div><dt>Faces Checked</dt><dd id="tel-faces">—</dd></div>
+                        <div id="tel-trust-row" hidden><dt>Region Trust</dt><dd id="tel-trust">—</dd></div>
+                        <div id="tel-temp-row" hidden><dt>Calibrated Temp</dt><dd id="tel-temp">—</dd></div>
                         <div><dt>Active Cutoff</dt><dd id="tel-cutoff">—</dd></div>
                         <div><dt>Checkpoint</dt><dd id="tel-ckpt">—</dd></div>
                         <div><dt>Latency</dt><dd id="tel-latency">—</dd></div>

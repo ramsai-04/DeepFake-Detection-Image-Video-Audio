@@ -33,6 +33,7 @@ from image_v2_model import (  # noqa: E402
     DOMAIN_FACE_EDIT,
     DOMAIN_FULL_SYNTH,
     DOMAIN_REAL,
+    ForensicV2Explainer,
     HybridForensicV2,
     NativeForensicStem,
     pil_to_unit_tensor,
@@ -42,6 +43,7 @@ from train_image_v2 import (  # noqa: E402
     build_v2_optimizer_and_scheduler,
     calibrate_temperature_on_logits,
     compute_ece,
+    evaluate_v2_dataset_grouped,
     save_v2_checkpoint,
 )
 from v2_data_pipeline import (  # noqa: E402
@@ -54,6 +56,7 @@ from v2_data_pipeline import (  # noqa: E402
     load_ffpp_v2_records,
     load_forgerynet_v2_records,
     load_full_synthetic_v2_records,
+    prepare_full_synth_splits,
 )
 
 
@@ -361,6 +364,28 @@ class TestV2DataAndTrainingHelpers(unittest.TestCase):
         ece_perfect = compute_ece(np.array([0, 1]), np.array([0.0, 1.0]))
         self.assertAlmostEqual(ece_perfect, 0.0, places=5)
 
+    def test_v2_explainer_checks_all_in_focus_faces_and_reports_scores(self) -> None:
+        from image_deepfake_model import FaceCandidate
+
+        model = _make_mock_v2()
+
+        class _MultiFaceExt:
+            def __init__(self, cands):
+                self._cands = cands
+
+            def extract_valid_faces(self, _rgb):
+                return list(self._cands)
+
+        big = FaceCandidate((100, 100, 420, 420), 0.99, 320 * 320, 80.0, Image.new("RGB", (320, 320)))
+        small_sharp = FaceCandidate((800, 300, 910, 410), 0.95, 110 * 110, 35.0, Image.new("RGB", (110, 110)))
+
+        exp = ForensicV2Explainer(model, torch.device("cpu"), face_extractor=_MultiFaceExt([big, small_sharp]))  # type: ignore[arg-type]
+        _fb, _cb, _hf, kept = exp._prepare_unit_views(Image.new("RGB", (1280, 720)))
+        self.assertEqual(len(kept), 2)
+        rep = exp.explain_image(Image.new("RGB", (1280, 720), color=(140, 140, 140)))
+        self.assertEqual(rep.num_faces_checked, 2)
+        self.assertEqual(len(rep.face_scores), 2)
+
     def test_ensure_face_box_cache_and_frozen_backbone_invariant(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             img_p = Path(tmp) / "p1.png"
@@ -421,6 +446,148 @@ class TestV2DataAndTrainingHelpers(unittest.TestCase):
             1 for n, p in model.named_parameters() if p.requires_grad and not torch.equal(p.detach(), trainable_before[n])
         )
         self.assertGreater(changed_cnt, 10)
+
+    def test_phase2_multi_synth_csv_generators_holdout_and_balancing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Mock Women-in-AI `train.csv` (`0=Human/Real`, `1=AI/Fake`) + unlabeled `test.csv`
+            wai_dir = root / "ai_vs_human"
+            wai_rows = []
+            for i in range(12):
+                lbl = i % 2  # 0=Real, 1=Fake
+                rel_p = f"train_data/sample_{i}.jpg"
+                self._save_png(wai_dir / rel_p, (120 + i, 130, 140), size=96)
+                wai_rows.append({"": str(i), "file_name": rel_p, "label": str(lbl)})
+            with open(wai_dir / "train.csv", "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["", "file_name", "label"])
+                w.writeheader()
+                w.writerows(wai_rows)
+            # Unannotated test.csv must be ignored cleanly
+            self._save_png(wai_dir / "test_data_v2" / "unlabeled.jpg", (90, 90, 90), size=64)
+            with open(wai_dir / "test.csv", "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["id"])
+                w.writeheader()
+                w.writerow({"id": "test_data_v2/unlabeled.jpg"})
+
+            # 2. Mock AIGCTrace-Mix (`GPT`, `flux2`, `nano_banana_vertex_batch`, `sd35`, `sdxl_full_refiner_v1`, `i2i` ignored)
+            aigc_dir = root / "aigctrace"
+            gens = ["GPT", "flux2", "nano_banana_vertex_batch", "sd35", "sdxl_full_refiner_v1", "pixart_sigma_quality_v2"]
+            for g in gens:
+                for i in range(10):
+                    self._save_png(aigc_dir / g / f"img_{i}.png", (140, 120, 110), size=96)
+            self._save_png(aigc_dir / "i2i" / "ref.png", (100, 100, 100), size=64)
+
+            # 3. Mock DeepDetect-2025 (`ddata/train/{real,fake}` + `ddata/test/{real,fake}`)
+            dd_dir = root / "deepdetect"
+            for sp in ("train", "test"):
+                for cls_dir in ("real", "fake"):
+                    for i in range(6):
+                        self._save_png(dd_dir / "ddata" / sp / cls_dir / f"{sp}_{cls_dir}_{i}.jpg", (110, 115, 120), size=96)
+
+            tr, va = prepare_full_synth_splits(
+                [str(wai_dir), str(aigc_dir), str(dd_dir)],
+                max_train_per_root=100,
+                max_val_total=40,
+                seed=42,
+            )
+            self.assertGreater(len(tr), 40)
+            self.assertGreater(len(va), 10)
+            tr_paths = {r.full_path for r in tr}
+            va_paths = {r.full_path for r in va}
+            self.assertFalse(tr_paths & va_paths, "Train/Val leakage detected!")
+            self.assertFalse(any("i2i" in p for p in tr_paths | va_paths))
+
+            # Verify Women-in-AI `0=Real` mapped properly to `REAL_INDEX=1`
+            wai_real_check = [r for r in tr + va if "sample_0.jpg" in r.full_path]
+            wai_fake_check = [r for r in tr + va if "sample_1.jpg" in r.full_path]
+            self.assertEqual(wai_real_check[0].label, REAL_INDEX)
+            self.assertEqual(wai_real_check[0].domain_label, DOMAIN_REAL)
+            self.assertEqual(wai_fake_check[0].label, FAKE_INDEX)
+            self.assertEqual(wai_fake_check[0].domain_label, DOMAIN_FULL_SYNTH)
+
+            # Verify combined val stays 50/50 balanced even with AI-only `aigctrace`
+            n_val_r = sum(1 for r in va if r.label == REAL_INDEX)
+            n_val_f = sum(1 for r in va if r.label == FAKE_INDEX)
+            self.assertEqual(n_val_r, n_val_f)
+
+            # Verify sampler cycles evenly across all 6 AI generators
+            sampler = MultiSourceV2Sampler(
+                tr, batch_size=6, epoch_batches=8, sbi_ratio=0.0, forgerynet_ratio=0.0, full_synth_ratio=1.0
+            )
+            drawn_methods = {tr[spec[0]].method for batch in sampler for spec in batch if tr[spec[0]].label == FAKE_INDEX}
+            for g in gens:
+                self.assertIn(g, drawn_methods)
+
+    def test_phase2_small_face_augs_leakage_guard_and_grouped_val(self) -> None:
+        # 1. Augmented pipeline runs full_synth + small background face scale + webcam gamma cleanly
+        full_im = Image.new("RGB", (256, 256), color=(140, 140, 140))
+        face_im = Image.new("RGB", (110, 110), color=(125, 135, 145))
+        ones = torch.ones((1, 24, 24), dtype=torch.float32)
+        for seed in range(25):
+            f_a, c_a, fm_a, cm_a = apply_paired_train_augmentations(
+                full_im, face_im, ones, ones, source="full_synth_0_aigctrace", rng=random.Random(seed)
+            )
+            self.assertGreaterEqual(min(f_a.size), 180)
+            self.assertIsNotNone(c_a)
+            assert c_a is not None
+            self.assertEqual(tuple(pil_to_unit_tensor(f_a, 448).shape), (3, 448, 448))
+            self.assertEqual(tuple(pil_to_unit_tensor(c_a, 448).shape), (3, 448, 448))
+            self.assertEqual(tuple(fm_a.shape), (1, 24, 24))
+            self.assertEqual(tuple(cm_a.shape), (1, 24, 24))
+
+        # 2. Verify cache-only zero-leakage check catches overlapping actor_id across train & val
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_root = Path(tmp) / "cache"
+            for sp in ("train", "val"):
+                sp_dir = cache_root / "c0" / sp
+                self._save_png(sp_dir / "frames" / "a.png", (120, 120, 120), size=64)
+                with open(sp_dir / "cache_index.csv", "w", encoding="utf-8", newline="") as f:
+                    w = csv.DictWriter(
+                        f,
+                        fieldnames=["sample_uid", "tier", "split", "actor_id", "slot_idx", "label", "manipulation_type", "has_face", "full_png", "face_png"],
+                    )
+                    w.writeheader()
+                    w.writerow(
+                        {
+                            "sample_uid": f"c0_{sp}_0",
+                            "tier": "c0",
+                            "split": sp,
+                            "actor_id": "LEAKED_ACTOR_01",
+                            "slot_idx": "0",
+                            "label": str(REAL_INDEX),
+                            "manipulation_type": "Real",
+                            "has_face": "0",
+                            "full_png": "frames/a.png",
+                            "face_png": "",
+                        }
+                    )
+            with self.assertRaises(RuntimeError):
+                load_ffpp_v2_records(data_root=None, cache_root=str(cache_root), search_dirs=[str(cache_root)], tiers=("c0",), splits=("train", "val"))
+
+        # 3. Verify evaluate_v2_dataset_grouped separates `face_domain` vs `full_synth` metrics
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_face_r = root / "fr.png"
+            p_face_f = root / "ff.png"
+            p_syn_r = root / "sr.png"
+            p_syn_f = root / "sf.png"
+            for p in (p_face_r, p_face_f, p_syn_r, p_syn_f):
+                self._save_png(p, (128, 128, 128), size=96)
+            recs = [
+                V2SampleRecord("u1", "ffpp_c0", "val", REAL_INDEX, DOMAIN_REAL, "Real", "g1", str(p_face_r), has_face=False),
+                V2SampleRecord("u2", "ffpp_c0", "val", FAKE_INDEX, DOMAIN_FACE_EDIT, "Deepfakes", "g2", str(p_face_f), has_face=False),
+                V2SampleRecord("u3", "full_synth_0", "val", REAL_INDEX, DOMAIN_REAL, "Real", "g3", str(p_syn_r), has_face=False),
+                V2SampleRecord("u4", "full_synth_0", "val", FAKE_INDEX, DOMAIN_FULL_SYNTH, "flux2", "g4", str(p_syn_f), has_face=False),
+            ]
+            ds = MultiSourceV2Dataset(recs, native_size=448, training=False)
+            model = _make_mock_v2()
+            overall, groups, logits, labels = evaluate_v2_dataset_grouped(model, ds, torch.device("cpu"), batch_size=2)
+            self.assertIn("roc_auc", overall)
+            self.assertIn("face_domain", groups)
+            self.assertIn("full_synth", groups)
+            self.assertEqual(tuple(logits.shape), (4, 2))
+            self.assertEqual(tuple(labels.shape), (4,))
 
 
 if __name__ == "__main__":

@@ -127,6 +127,31 @@ def resolve_ffpp_cache_dirs(
     return resolved
 
 
+def _verify_ffpp_cache_zero_leakage(tier_dirs: Dict[str, Dict[str, str]]) -> None:
+    """Verify actor IDs across cached `train`, `val`, and `test` splits never overlap even when raw FF++ is omitted."""
+    split_actors: Dict[str, set] = {"train": set(), "val": set(), "test": set()}
+    for split_map in tier_dirs.values():
+        for sp in ("train", "val", "test"):
+            sp_dir = split_map.get(sp)
+            if not sp_dir:
+                continue
+            csv_path = os.path.join(sp_dir, "cache_index.csv")
+            if not os.path.isfile(csv_path):
+                continue
+            with open(csv_path, "r", encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f):
+                    aid = (row.get("actor_id") or "").strip()
+                    if aid:
+                        split_actors[sp].add(aid)
+    tr_va = split_actors["train"] & split_actors["val"]
+    tr_te = split_actors["train"] & split_actors["test"]
+    va_te = split_actors["val"] & split_actors["test"]
+    if tr_va or tr_te or va_te:
+        raise RuntimeError(
+            f"FF++ cache actor leakage detected: train&val={len(tr_va)}, train&test={len(tr_te)}, val&test={len(va_te)}"
+        )
+
+
 def load_ffpp_v2_records(
     data_root: Optional[str],
     cache_root: str = "/kaggle/tmp/ffpp_cache",
@@ -135,12 +160,15 @@ def load_ffpp_v2_records(
     splits: Sequence[str] = ("train", "val"),
 ) -> Dict[str, List[V2SampleRecord]]:
     """Load zero-leakage FF++ records from prebuilt lossless caches across `c0, c23, c40`."""
-    if data_root and os.path.isdir(data_root):
+    has_raw_root = bool(data_root and os.path.isdir(data_root))
+    if has_raw_root:
         audit = audit_zero_actor_leakage(data_root, tiers=tiers)
         if audit.get("status") != "PASSED_ZERO_LEAKAGE":
             raise RuntimeError(f"FF++ leakage audit failed: {audit}")
 
     tier_dirs = resolve_ffpp_cache_dirs(cache_root=cache_root, search_dirs=search_dirs, tiers=tiers)
+    if not has_raw_root:
+        _verify_ffpp_cache_zero_leakage(tier_dirs)
     by_split: Dict[str, List[V2SampleRecord]] = {sp: [] for sp in splits}
 
     for tier in tiers:
@@ -363,93 +391,254 @@ def load_forgerynet_v2_records(
     return combined
 
 
+_REAL_DIR_TOKENS = {
+    "real",
+    "nature",
+    "authentic",
+    "pristine",
+    "human",
+    "original",
+    "coco",
+    "imagenet",
+    "unsplash",
+    "ffhq",
+}
+
+_FAKE_EXACT_TOKENS = {
+    "fake",
+    "ai",
+    "synthetic",
+    "generated",
+    "genimage",
+    "sdxl",
+    "flux",
+    "flux2",
+    "midjourney",
+    "gpt",
+    "dalle",
+    "dall_e",
+    "sd35",
+    "sd3",
+    "pixart",
+    "gemini",
+    "nano_banana",
+    "ideogram",
+    "recraft",
+    "imagen",
+    "firefly",
+    "stylegan",
+    "stylegan3",
+    "biggan",
+    "adm",
+    "vqdm",
+    "wukong",
+    "glide",
+    "deepmedia",
+}
+
+_FAKE_SUBSTR_HINTS = (
+    "flux",
+    "sdxl",
+    "sd3",
+    "pixart",
+    "nano_banana",
+    "midjourney",
+    "dalle",
+    "dall_e",
+    "stylegan",
+    "biggan",
+    "ideogram",
+    "recraft",
+)
+
+_IGNORED_UNLABELED_DIRS = {"i2i"}
+
+
+def _canonical_split_name(raw_split: str) -> str:
+    sp = (raw_split or "train").strip().lower()
+    if sp in ("validation", "eval", "valid"):
+        return "val"
+    return sp
+
+
+def _classify_folder_parts(rel_dir: str) -> Optional[int]:
+    """Infer Real vs AI label from normalized relative path components, returning `None` if ambiguous."""
+    parts_list = [p for p in rel_dir.replace("\\", "/").lower().split("/") if p and p != "."]
+    parts = set(parts_list)
+    if parts & _IGNORED_UNLABELED_DIRS and not (parts & {"real", "fake"}):
+        return None
+    if parts & _REAL_DIR_TOKENS:
+        return REAL_INDEX
+    if parts & _FAKE_EXACT_TOKENS:
+        return FAKE_INDEX
+    for p in parts_list:
+        if any(hint in p for hint in _FAKE_SUBSTR_HINTS):
+            return FAKE_INDEX
+    return None
+
+
+def _infer_method_from_rel_dir(root: str, dirpath: str, label: int, source_name: str) -> str:
+    """Pick the most informative generator/dataset folder name instead of generic split labels."""
+    skip = {"", ".", "train", "val", "validation", "eval", "test", "ddata", "data", "images", "fake", "ai", "real"}
+    rel_parts = [p for p in os.path.relpath(dirpath, root).replace("\\", "/").split("/") if p and p != "."]
+    for p in reversed(rel_parts):
+        if p.lower() not in skip:
+            return p
+    root_name = os.path.basename(os.path.abspath(root)) or source_name
+    return f"{root_name}_Real" if label == REAL_INDEX else f"{root_name}_AI"
+
+
 def load_full_synthetic_v2_records(
     root: str,
-    allowed_splits: Sequence[str] = ("train",),
+    allowed_splits: Optional[Sequence[str]] = ("train",),
     source_name: str = "full_synthetic",
+    numeric_zero_is_real: Optional[bool] = None,
 ) -> List[V2SampleRecord]:
-    """Load Phase-2 full-scene AI generator datasets (e.g., GenImage SDXL/Flux).
+    """Load Phase-2 full-scene AI generator datasets (DeepDetect-2025, AI-vs-Human, AIGCTrace-Mix, GenImage).
 
-    Accepts either a `manifest.csv` or folder tree (`train/real`, `train/fake`, `train/nature`, `train/ai`).
+    Accepts CSV indexes (`manifest.csv`, `train.csv`, `val.csv`, `metadata.csv`, `labels.csv`) or
+    folder trees (`ddata/train/real`, `ddata/train/fake`, `nature/`, `ai/`, `GPT/`, `flux2/`, `nano_banana_.../`).
     Sets `domain_label = DOMAIN_FULL_SYNTH` on generated photos and `has_face = False` by default
     (unless `ensure_face_box_cache` detects an actual face inside the image).
     """
     records: List[V2SampleRecord] = []
-    try:
-        effective_root, manifest_path = _find_file_in_root(root, "manifest.csv")
-        with open(manifest_path, "r", encoding="utf-8", newline="") as f:
-            reader = csv.DictReader(f)
-            if reader.fieldnames:
+    allowed_set = {_canonical_split_name(s) for s in allowed_splits} if allowed_splits is not None else None
+    dir_cache: Dict[str, Optional[set]] = {}
+
+    def _fast_resolve(eff_root: str, rel_str: str) -> Optional[str]:
+        norm = (rel_str or "").strip().replace("\\", "/")
+        if not norm:
+            return None
+        cand = os.path.normpath(os.path.join(eff_root, norm))
+        parent = os.path.dirname(cand)
+        fname = os.path.basename(cand)
+        if parent not in dir_cache:
+            try:
+                dir_cache[parent] = set(os.listdir(parent))
+            except OSError:
+                dir_cache[parent] = None
+        cached_names = dir_cache[parent]
+        if cached_names is not None and fname in cached_names:
+            return cand
+        return _resolve_existing_path(eff_root, rel_str)
+
+    csv_candidates: List[Tuple[str, str, str]] = []
+    for fname, default_split in (
+        ("manifest.csv", "train"),
+        ("train.csv", "train"),
+        ("val.csv", "val"),
+        ("validation.csv", "val"),
+        ("metadata.csv", "train"),
+        ("labels.csv", "train"),
+    ):
+        try:
+            eff_root, c_path = _find_file_in_root(root, fname)
+            csv_candidates.append((eff_root, c_path, default_split))
+        except FileNotFoundError:
+            continue
+
+    if csv_candidates:
+        root_tag = os.path.basename(os.path.abspath(root)) or source_name
+        for effective_root, manifest_path, default_split in csv_candidates:
+            with open(manifest_path, "r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                if not reader.fieldnames:
+                    continue
                 fields = list(reader.fieldnames)
                 rows = list(reader)
                 path_col = _pick_column(
-                    fields, ("dataset_path", "rel_path", "relative_path", "file_path", "filepath", "image_path", "path")
+                    fields,
+                    (
+                        "dataset_path",
+                        "rel_path",
+                        "relative_path",
+                        "file_path",
+                        "filepath",
+                        "image_path",
+                        "file_name",
+                        "filename",
+                        "path",
+                    ),
                 )
                 cls_col = _pick_column(fields, ("class_name", "label_name", "cls", "target_name", "authenticity"))
                 label_col = _pick_column(fields, ("label", "binary_label", "target", "is_fake"))
                 split_col = _pick_column(fields, ("split", "partition", "subset", "set"))
                 method_col = _pick_column(fields, ("generator", "model", "manipulation_type", "method", "category"))
-                if path_col:
-                    zero_is_real = _detect_numeric_label_convention(rows, cls_col, label_col)
-                    allowed_set = {s.lower() for s in allowed_splits}
-                    for idx, row in enumerate(rows):
-                        sp = (row.get(split_col) or "train").strip().lower() if split_col else "train"
-                        if sp == "validation":
-                            sp = "val"
-                        if allowed_set and sp not in allowed_set:
-                            continue
-                        rel_p = (row.get(path_col) or "").strip()
-                        if os.path.splitext(rel_p)[1].lower() not in IMAGE_EXTS:
-                            continue
-                        abs_p = _resolve_existing_path(effective_root, rel_p)
-                        if abs_p is None:
-                            continue
-                        label = _infer_label_from_row(row, cls_col, label_col, rel_p, zero_is_real)
-                        method = (
-                            (row.get(method_col) or ("Real" if label == REAL_INDEX else "Full_Synthetic")).strip()
-                            if method_col
-                            else ("Real" if label == REAL_INDEX else "Full_Synthetic")
-                        )
-                        records.append(
-                            V2SampleRecord(
-                                sample_uid=f"{source_name}_{sp}_{idx}_{os.path.basename(rel_p)}",
-                                source=source_name,
-                                split=sp,
-                                label=label,
-                                domain_label=DOMAIN_REAL if label == REAL_INDEX else DOMAIN_FULL_SYNTH,
-                                method=method,
-                                group_id=f"{source_name}_{idx}",
-                                full_path=abs_p,
-                                face_path="",
-                                face_box=None,
-                                has_face=False,
-                            )
-                        )
-                    return records
-    except FileNotFoundError:
-        pass
+                if not path_col:
+                    continue
 
-    # Folder-tree fallback (supports GenImage `nature/` vs `ai/` and generic `real/` vs `fake/`)
-    allowed_set = {s.lower() for s in allowed_splits}
-    for dirpath, _dirnames, filenames in sorted(os.walk(root)):
+                zero_is_real = _detect_numeric_label_convention(rows, cls_col, label_col)
+                if numeric_zero_is_real is not None:
+                    zero_is_real = bool(numeric_zero_is_real)
+                elif zero_is_real is None and rows and path_col:
+                    # Detect standard Women-in-AI `train.csv` (`file_name,label` with `train_data/*.jpg`, 0=Human, 1=AI)
+                    sample_paths = [str(r.get(path_col) or "").replace("\\", "/").lower() for r in rows[:20]]
+                    if path_col.lower() in ("file_name", "filename") and any("train_data/" in p for p in sample_paths):
+                        zero_is_real = True
+
+                for idx, row in enumerate(rows):
+                    sp = _canonical_split_name((row.get(split_col) or default_split) if split_col else default_split)
+                    if allowed_set and sp not in allowed_set:
+                        continue
+                    # Skip unannotated competition test rows cleanly
+                    raw_lbl = (row.get(label_col) or "").strip() if label_col else ""
+                    raw_cls = (row.get(cls_col) or "").strip() if cls_col else ""
+                    rel_p = (row.get(path_col) or "").strip()
+                    if os.path.splitext(rel_p)[1].lower() not in IMAGE_EXTS:
+                        continue
+                    abs_p = _fast_resolve(effective_root, rel_p)
+                    if abs_p is None:
+                        continue
+                    if not raw_cls and not raw_lbl and _classify_folder_parts(rel_p) is None:
+                        continue
+
+                    label = _infer_label_from_row(row, cls_col, label_col, rel_p, zero_is_real)
+                    fallback_method = f"{root_tag}_Real" if label == REAL_INDEX else f"{root_tag}_AI"
+                    method = (row.get(method_col) or fallback_method).strip() if method_col else fallback_method
+                    records.append(
+                        V2SampleRecord(
+                            sample_uid=f"{source_name}_{sp}_{len(records)}_{os.path.basename(rel_p)}",
+                            source=source_name,
+                            split=sp,
+                            label=label,
+                            domain_label=DOMAIN_REAL if label == REAL_INDEX else DOMAIN_FULL_SYNTH,
+                            method=method,
+                            group_id=f"{source_name}_{len(records)}",
+                            full_path=abs_p,
+                            face_path="",
+                            face_box=None,
+                            has_face=False,
+                        )
+                    )
+        if records:
+            return records
+
+    # Folder-tree fallback (supports DeepDetect-2025, GenImage, and multi-generator AIGCTrace-Mix folders)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if (
+                allowed_set is None
+                or _canonical_split_name(d) not in {"train", "val", "test"}
+                or _canonical_split_name(d) in allowed_set
+            )
+        )
         rel_dir = os.path.relpath(dirpath, root).replace("\\", "/").lower()
         parts = set(rel_dir.split("/"))
         matched_split = "train"
-        for sp_cand in ("train", "val", "validation", "test"):
+        for sp_cand in ("train", "val", "validation", "eval", "test"):
             if sp_cand in parts:
-                matched_split = "val" if sp_cand == "validation" else sp_cand
+                matched_split = _canonical_split_name(sp_cand)
                 break
         if allowed_set and matched_split not in allowed_set:
             continue
 
-        if parts & {"real", "nature", "authentic", "pristine"}:
-            label = REAL_INDEX
-            method = "Real_Photo"
-        elif parts & {"fake", "ai", "synthetic", "generated", "sdxl", "flux", "midjourney"}:
-            label = FAKE_INDEX
-            method = os.path.basename(os.path.dirname(dirpath)) or "Full_Synthetic"
-        else:
+        inferred_label = _classify_folder_parts(rel_dir)
+        if inferred_label is None:
             continue
+        label = inferred_label
+        method = _infer_method_from_rel_dir(root, dirpath, label, source_name)
 
         for fn in sorted(filenames):
             if os.path.splitext(fn)[1].lower() not in IMAGE_EXTS:
@@ -471,6 +660,136 @@ def load_full_synthetic_v2_records(
                 )
             )
     return records
+
+
+def _stratified_balance_records(
+    records: Sequence[V2SampleRecord],
+    max_total: int,
+    seed: int = 42,
+    equal_classes: bool = False,
+) -> List[V2SampleRecord]:
+    """Balance records evenly across Real vs Fake and round-robin across generator methods."""
+    if not records:
+        return []
+    rng = random.Random(seed)
+    reals = [r for r in records if r.label == REAL_INDEX]
+    fakes = [r for r in records if r.label == FAKE_INDEX]
+    rng.shuffle(reals)
+    rng.shuffle(fakes)
+
+    def _round_robin(pool: List[V2SampleRecord], cap: int) -> List[V2SampleRecord]:
+        if len(pool) <= cap:
+            return pool
+        by_m: Dict[str, List[V2SampleRecord]] = {}
+        for r in pool:
+            by_m.setdefault(r.method, []).append(r)
+        methods = sorted(by_m.keys())
+        out: List[V2SampleRecord] = []
+        cursor = 0
+        while len(out) < cap and methods:
+            progressed = False
+            for m in methods:
+                if cursor < len(by_m[m]) and len(out) < cap:
+                    out.append(by_m[m][cursor])
+                    progressed = True
+            if not progressed:
+                break
+            cursor += 1
+        return out
+
+    if equal_classes and reals and fakes:
+        cap_half = min(len(reals), len(fakes))
+        if max_total > 0:
+            cap_half = min(cap_half, max(1, max_total // 2))
+        sel = _round_robin(reals, cap_half) + _round_robin(fakes, cap_half)
+        rng.shuffle(sel)
+        return sel
+
+    if max_total <= 0 or len(records) <= max_total:
+        out_all = reals + fakes
+        rng.shuffle(out_all)
+        return out_all
+
+    if reals and fakes:
+        half = max_total // 2
+        sel = _round_robin(reals, min(len(reals), half)) + _round_robin(fakes, min(len(fakes), max_total - half))
+    elif fakes:
+        sel = _round_robin(fakes, max_total)
+    else:
+        sel = _round_robin(reals, max_total)
+    rng.shuffle(sel)
+    return sel
+
+
+def prepare_full_synth_splits(
+    roots: Sequence[str],
+    max_train_per_root: int = 16000,
+    max_val_total: int = 800,
+    seed: int = 42,
+    numeric_zero_is_real: Optional[bool] = None,
+    eval_only: bool = False,
+) -> Tuple[List[V2SampleRecord], List[V2SampleRecord]]:
+    """Load multiple Full-Synthetic datasets safely with zero train/val leakage and per-generator balance."""
+    all_train: List[V2SampleRecord] = []
+    all_val: List[V2SampleRecord] = []
+    val_cap_per_root = max(120, max_val_total // max(1, len(roots)))
+
+    for r_idx, root in enumerate(roots):
+        if not root or not os.path.isdir(root):
+            continue
+        root_tag = os.path.basename(os.path.abspath(root)) or f"root{r_idx}"
+        src_name = f"full_synth_{r_idx}_{root_tag}"
+        if eval_only:
+            ev_recs = load_full_synthetic_v2_records(
+                root,
+                allowed_splits=("val", "validation", "eval", "test"),
+                source_name=src_name,
+                numeric_zero_is_real=numeric_zero_is_real,
+            )
+            va = [r for r in ev_recs if r.split == "val"] or [r for r in ev_recs if r.split == "test"]
+            tr: List[V2SampleRecord] = []
+            if not va:
+                tr = load_full_synthetic_v2_records(
+                    root, allowed_splits=("train",), source_name=src_name, numeric_zero_is_real=numeric_zero_is_real
+                )
+        else:
+            all_recs = load_full_synthetic_v2_records(
+                root, allowed_splits=None, source_name=src_name, numeric_zero_is_real=numeric_zero_is_real
+            )
+            tr = [r for r in all_recs if r.split == "train"]
+            va = [r for r in all_recs if r.split == "val"]
+            if not va:
+                va = [r for r in all_recs if r.split == "test"]
+        if not va and len(tr) >= 10:
+            # Deterministic 90/10 per-(label, method) holdout when dataset only provides `train/`
+            by_key: Dict[Tuple[int, str], List[V2SampleRecord]] = {}
+            for rec in tr:
+                by_key.setdefault((rec.label, rec.method), []).append(rec)
+            new_tr: List[V2SampleRecord] = []
+            new_va: List[V2SampleRecord] = []
+            local_rng = random.Random(seed + r_idx * 31)
+            for key in sorted(by_key.keys()):
+                items = by_key[key]
+                local_rng.shuffle(items)
+                n_val = max(1, len(items) // 10)
+                for rec in items[:n_val]:
+                    rec.split = "val"
+                    new_va.append(rec)
+                for rec in items[n_val:]:
+                    new_tr.append(rec)
+            tr, va = new_tr, new_va
+
+        if max_train_per_root > 0:
+            tr = _stratified_balance_records(tr, max_total=max_train_per_root, seed=seed + r_idx)
+        if va:
+            va = _stratified_balance_records(va, max_total=val_cap_per_root, seed=seed + 100 + r_idx)
+
+        all_train.extend(tr)
+        all_val.extend(va)
+
+    if all_val:
+        all_val = _stratified_balance_records(all_val, max_total=max_val_total, seed=seed + 777, equal_classes=True)
+    return all_train, all_val
 
 
 def ensure_face_box_cache(
@@ -704,6 +1023,13 @@ def _crop_pil_and_optional_mask(
     return cropped, m_tensor
 
 
+def _apply_gamma(pil_img: Image.Image, gamma: float) -> Image.Image:
+    """Apply smooth power-law lighting curve simulating bright vs dim/backlit cameras."""
+    arr = np.asarray(pil_img, dtype=np.float32) / 255.0
+    corrected = np.clip(np.power(np.clip(arr, 1e-4, 1.0), 1.0 / gamma) * 255.0, 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(corrected, mode="RGB")
+
+
 def apply_paired_train_augmentations(
     full_pil: Image.Image,
     face_pil: Optional[Image.Image],
@@ -713,11 +1039,12 @@ def apply_paired_train_augmentations(
     rng: random.Random,
     launder_prob: float = 0.65,
 ) -> Tuple[Image.Image, Optional[Image.Image], torch.Tensor, torch.Tensor]:
-    """Apply real-world social-media laundering + ForgeryNet luma debiasing consistently across views."""
+    """Apply real-world social-media laundering, small-face scaling, webcam tone, and luma debiasing."""
     f_img = full_pil.convert("RGB")
     c_img = face_pil.convert("RGB") if face_pil is not None else None
     f_mask = full_mask
     c_mask = face_mask
+    is_full_synth_src = source.startswith("full_synth")
 
     # 1. Paired horizontal flip (`p=0.5`)
     if rng.random() < 0.5:
@@ -730,7 +1057,7 @@ def apply_paired_train_augmentations(
             c_mask = torch.flip(c_mask, dims=[-1])
 
     # 2. Debiased paired brightness/contrast jitter (strong on ForgeryNet per 7.52% brightness audit; NO hue jitter!)
-    bright_prob = 0.90 if source == "forgerynet" else 0.35
+    bright_prob = 0.90 if source == "forgerynet" else 0.40
     if rng.random() < bright_prob:
         b_fac = rng.uniform(0.84, 1.16)
         c_fac = rng.uniform(0.86, 1.14)
@@ -738,8 +1065,16 @@ def apply_paired_train_augmentations(
         if c_img is not None:
             c_img = ImageEnhance.Contrast(ImageEnhance.Brightness(c_img).enhance(b_fac)).enhance(c_fac)
 
-    # 3. Random mild spatial crop (`0.80..1.0x`) preserving exact mask geometry
-    if rng.random() < 0.45:
+    # 2b. Dim/backlit webcam exposure curve simulation (`p=0.25`, symmetric across Real & Fake)
+    if rng.random() < 0.25:
+        gamma = rng.uniform(0.76, 1.32)
+        f_img = _apply_gamma(f_img, gamma)
+        if c_img is not None:
+            c_img = _apply_gamma(c_img, gamma)
+
+    # 3. Random mild spatial crop (`0.80..0.98x`, higher on full_synth to break prior JPEG block grid alignment)
+    crop_prob = 0.75 if is_full_synth_src else 0.45
+    if rng.random() < crop_prob:
         f_img, f_mask_new = _crop_pil_and_optional_mask(
             f_img, f_mask, rng.uniform(0.80, 0.98), rng.random(), rng.random()
         )
@@ -752,7 +1087,17 @@ def apply_paired_train_augmentations(
             assert c_mask_new is not None
             c_mask = c_mask_new
 
-    # 4. Online real-world social-media laundering (`p=0.65`)
+    # 4. Small distant background-face simulation (`0.22..0.45x` on face crop only, symmetric across Real & Fake)
+    # Prevents false alarms when a crisp foreground scene contains a ~100px distant person's face.
+    if c_img is not None and rng.random() < 0.22:
+        small_scale = rng.uniform(0.22, 0.45)
+        small_interp = Image.Resampling.BILINEAR if rng.random() < 0.6 else Image.Resampling.BICUBIC
+        c_img = _downsample_upsample(c_img, small_scale, small_interp)
+        if rng.random() < 0.65:
+            c_img = _jpeg_roundtrip(c_img, rng.randint(42, 88))
+
+    # 5. Online real-world social-media laundering (`p=0.65`)
+    jpeg_applied = False
     if rng.random() < launder_prob:
         if rng.random() < 0.40:
             scale = rng.uniform(0.45, 0.90)
@@ -772,9 +1117,10 @@ def apply_paired_train_augmentations(
             f_img = _jpeg_roundtrip(f_img, q)
             if c_img is not None:
                 c_img = _jpeg_roundtrip(c_img, q)
+            jpeg_applied = True
 
-        if rng.random() < 0.25:
-            sigma = rng.uniform(1.0, 4.0)
+        if rng.random() < 0.30:
+            sigma = rng.uniform(1.5, 5.5)
             seed_np = np.random.default_rng(rng.randrange(1 << 30))
             arr = np.asarray(f_img, dtype=np.float32)
             arr = np.clip(arr + seed_np.normal(0.0, sigma, size=arr.shape), 0.0, 255.0).astype(np.uint8)
@@ -783,6 +1129,13 @@ def apply_paired_train_augmentations(
                 carr = np.asarray(c_img, dtype=np.float32)
                 carr = np.clip(carr + seed_np.normal(0.0, sigma, size=carr.shape), 0.0, 255.0).astype(np.uint8)
                 c_img = Image.fromarray(carr, mode="RGB")
+
+    # 6. Anti-shortcut format normalization on Full-Synthetic datasets (eliminates `.png` vs `.jpg` leak!)
+    if is_full_synth_src and not jpeg_applied and rng.random() < 0.90:
+        q_norm = rng.randint(52, 96)
+        f_img = _jpeg_roundtrip(f_img, q_norm)
+        if c_img is not None:
+            c_img = _jpeg_roundtrip(c_img, q_norm)
 
     return f_img, c_img, f_mask, c_mask
 
@@ -967,6 +1320,8 @@ class MultiSourceV2Sampler(Sampler[List[object]]):
         self.sbi_candidates: List[int] = []
         self.synth_real: List[int] = []
         self.synth_fake: List[int] = []
+        self.synth_real_by_method: Dict[str, List[int]] = {}
+        self.synth_fake_by_method: Dict[str, List[int]] = {}
 
         for idx, rec in enumerate(self.records):
             if rec.source.startswith("ffpp"):
@@ -983,14 +1338,18 @@ class MultiSourceV2Sampler(Sampler[List[object]]):
             elif rec.domain_label == DOMAIN_FULL_SYNTH or rec.source.startswith("full_synth"):
                 if rec.label == REAL_INDEX:
                     self.synth_real.append(idx)
+                    self.synth_real_by_method.setdefault(rec.method, []).append(idx)
                 else:
                     self.synth_fake.append(idx)
+                    self.synth_fake_by_method.setdefault(rec.method, []).append(idx)
 
             if rec.label == REAL_INDEX and rec.face_box is not None and rec.has_face:
                 self.sbi_candidates.append(idx)
 
         self.ffpp_tiers = sorted(set(self.ffpp_real_by_tier.keys()) & set(self.ffpp_fake_by_tier.keys()))
         self.fnet_methods = sorted(self.fnet_fake_by_method.keys())
+        self.synth_real_methods = sorted(self.synth_real_by_method.keys())
+        self.synth_methods = sorted(self.synth_fake_by_method.keys())
         self._explicit_epoch_batches = epoch_batches
         self._cached_epoch = -1
         self._cached_batches: List[List[object]] = []
@@ -1035,21 +1394,31 @@ class MultiSourceV2Sampler(Sampler[List[object]]):
         sbi_p = list(self.sbi_candidates)
         sy_r = list(self.synth_real)
         sy_f = list(self.synth_fake)
+        sy_r_methods = {m: list(v) for m, v in self.synth_real_by_method.items()}
+        sy_f_methods = {m: list(v) for m, v in self.synth_fake_by_method.items()}
 
         for seq in (fn_r, sbi_p, sy_r, sy_f):
             rng.shuffle(seq)
-        for seq in list(ff_r_by_t.values()) + list(ff_f_by_t.values()) + list(fn_methods.values()):
+        for seq in (
+            list(ff_r_by_t.values())
+            + list(ff_f_by_t.values())
+            + list(fn_methods.values())
+            + list(sy_r_methods.values())
+            + list(sy_f_methods.values())
+        ):
             rng.shuffle(seq)
 
         cursors: Dict[str, int] = {}
         method_idx = 0
         tier_idx = 0
+        sy_fake_m_idx = 0
+        sy_real_m_idx = 0
         any_real_pool = [i for r_list in ff_r_by_t.values() for i in r_list] or fn_r
 
         has_ff = bool(self.ffpp_tiers)
         has_fn = bool(fn_r and self.fnet_methods)
         has_sbi = bool(sbi_p) and self.sbi_ratio > 0.0
-        has_sy = bool(sy_f and (sy_r or any_real_pool)) and self.full_synth_ratio > 0.0
+        has_sy = bool(self.synth_methods and (self.synth_real_methods or any_real_pool)) and self.full_synth_ratio > 0.0
 
         p_sy = self.full_synth_ratio if has_sy else 0.0
         rem = max(0.0, 1.0 - p_sy)
@@ -1069,17 +1438,22 @@ class MultiSourceV2Sampler(Sampler[List[object]]):
 
         for _ in range(global_steps):
             batch: List[object] = []
-            half = max(1, self.batch_size // 2)
-            # Draw `half` real-or-source slots and `half` matching-source fake slots
+            # Draw balanced real-or-source slots and matching-source fake slots
             for slot_i in range(self.batch_size):
                 want_fake = (slot_i % 2 == 1)
                 u = rng.random()
                 if u < p_sy and has_sy:
                     if want_fake:
-                        idx = self._cycle_draw(sy_f, cursors, "sy_f", rng)
+                        m = self.synth_methods[sy_fake_m_idx % len(self.synth_methods)]
+                        sy_fake_m_idx += 1
+                        idx = self._cycle_draw(sy_f_methods[m], cursors, f"sy_f_{m}", rng)
                     else:
-                        r_pool = sy_r if sy_r else any_real_pool
-                        idx = self._cycle_draw(r_pool, cursors, "sy_r", rng)
+                        if self.synth_real_methods and (not any_real_pool or rng.random() < 0.90):
+                            rm = self.synth_real_methods[sy_real_m_idx % len(self.synth_real_methods)]
+                            sy_real_m_idx += 1
+                            idx = self._cycle_draw(sy_r_methods[rm], cursors, f"sy_r_{rm}", rng)
+                        else:
+                            idx = self._cycle_draw(any_real_pool, cursors, "sy_r_replay", rng)
                     batch.append((idx, False))
                 elif u < p_sy + p_sbi and has_sbi:
                     idx = self._cycle_draw(sbi_p, cursors, "sbi", rng)

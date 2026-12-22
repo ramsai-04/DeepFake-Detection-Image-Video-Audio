@@ -1,0 +1,43 @@
+OOD Baseline Evaluation | ckpt=best_v2_robust.pth arch=V2 temp=0.6095 | input_size=448 | world_size=2 | multi_face=True
+
+=== Celeb-DF(V2) Official Test (n=4144 | R=1424 F=2720 | skipped=0) ===
+  Frame/Image: AUC=0.8248 EER=0.2541 | Acc@0.5=0.7645 (R:0.655/F:0.822) | Acc@Pooled=0.7476 (R:0.746/F:0.749) | Oracle@0.411=0.7461
+  Mean RealProb -> On Real: 0.5861 | On Fake: 0.2610
+  Video-Level (mean frames, n=518): AUC=0.8861 EER=0.1796 | Acc@0.5=0.8185 (R:0.685/F:0.888) | Acc@Pooled=0.8185
+  Per-Method (@0.5): Celeb-synthesis: auc=0.825/rec=0.822
+
+=== DFDC Official Test (n=536 | R=96 F=440 | skipped=0) ===
+  Frame/Image: AUC=0.7919 EER=0.2827 | Acc@0.5=0.6269 (R:0.865/F:0.575) | Acc@Pooled=0.5672 (R:0.896/F:0.495) | Oracle@0.678=0.7164
+  Mean RealProb -> On Real: 0.7384 | On Fake: 0.4260
+  Video-Level (mean frames, n=67): AUC=0.8470 EER=0.2523 | Acc@0.5=0.6418 (R:0.917/F:0.582) | Acc@Pooled=0.5522
+  Per-Method (@0.5): non_paired_fake: auc=0.801/rec=0.586, paired_fake: auc=0.752/rec=0.525
+
+=== forgerynet_raw (n=2000 | R=1000 F=1000 | skipped=0) ===
+  Frame/Image: AUC=0.9212 EER=0.1690 | Acc@0.5=0.8335 (R:0.794/F:0.873) | Acc@Pooled=0.8220 (R:0.874/F:0.770) | Oracle@0.462=0.8310
+  Mean RealProb -> On Real: 0.7317 | On Fake: 0.2449
+  Per-Method (@0.5): ForgeryNet: auc=0.921/rec=0.873
+
+=== forgerynet_luma_matched (n=2000 | R=1000 F=1000 | skipped=0) ===
+  Frame/Image: AUC=0.9133 EER=0.1780 | Acc@0.5=0.8255 (R:0.784/F:0.867) | Acc@Pooled=0.8135 (R:0.864/F:0.763) | Oracle@0.456=0.8225
+  Mean RealProb -> On Real: 0.7177 | On Fake: 0.2514
+  Per-Method (@0.5): ForgeryNet: auc=0.913/rec=0.867
+
+=== ffpp_c0_clean (n=750 | R=375 F=375 | skipped=0) ===
+  Frame/Image: AUC=0.9868 EER=0.0480 | Acc@0.5=0.9053 (R:0.837/F:0.973) | Acc@Pooled=0.9240 (R:0.883/F:0.965) | Oracle@0.148=0.9520
+  Mean RealProb -> On Real: 0.7722 | On Fake: 0.0362
+  Per-Method (@0.5): Deepfakes: auc=0.997/rec=1.000, Face2Face: auc=0.982/rec=0.960, FaceShifter: auc=0.997/rec=1.000, FaceSwap: auc=0.996/rec=1.000, NeuralTextures: auc=0.962/rec=0.907
+
+=== ffpp_c0_jpeg_q50 (n=750 | R=375 F=375 | skipped=0) ===
+  Frame/Image: AUC=0.9728 EER=0.0853 | Acc@0.5=0.8987 (R:0.843/F:0.955) | Acc@Pooled=0.9027 (R:0.872/F:0.933) | Oracle@0.320=0.9147
+  Mean RealProb -> On Real: 0.7525 | On Fake: 0.0839
+  Per-Method (@0.5): Deepfakes: auc=0.978/rec=0.947, Face2Face: auc=0.981/rec=0.947, FaceShifter: auc=0.989/rec=0.987, FaceSwap: auc=0.984/rec=1.000, NeuralTextures: auc=0.933/rec=0.893
+
+=== ffpp_c0_jpeg_q30 (n=750 | R=375 F=375 | skipped=0) ===
+  Frame/Image: AUC=0.9568 EER=0.1120 | Acc@0.5=0.8653 (R:0.808/F:0.923) | Acc@Pooled=0.8787 (R:0.851/F:0.907) | Oracle@0.352=0.8880
+  Mean RealProb -> On Real: 0.7286 | On Fake: 0.1300
+  Per-Method (@0.5): Deepfakes: auc=0.977/rec=0.960, Face2Face: auc=0.976/rec=0.960, FaceShifter: auc=0.984/rec=1.000, FaceSwap: auc=0.961/rec=0.933, NeuralTextures: auc=0.885/rec=0.760
+
+=== ffpp_c0_whatsapp_sim (n=750 | R=375 F=375 | skipped=0) ===
+  Frame/Image: AUC=0.8943 EER=0.1733 | Acc@0.5=0.7747 (R:0.651/F:0.899) | Acc@Pooled=0.8080 (R:0.765/F:0.851) | Oracle@0.359=0.8267
+  Mean RealProb -> On Real: 0.5982 | On Fake: 0.1768
+  Per-Method (@0.5): Deepfakes: auc=0.947/rec=0.947, Face2Face: auc=0.895/rec=0.907, FaceShifter: auc=0.941/rec=0.973, FaceSwap: auc=0.918/rec=0.947, NeuralTextures: auc=0.769/rec=0.720

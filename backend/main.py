@@ -49,6 +49,10 @@ class ImageVisuals(BaseModel):
     full_gradcam_png: Optional[str] = None
     face_crop_png: Optional[str] = None
     face_gradcam_png: Optional[str] = None
+    full_anomaly_png: Optional[str] = None
+    full_confidence_png: Optional[str] = None
+    face_anomaly_png: Optional[str] = None
+    face_confidence_png: Optional[str] = None
     full_spot_gradcams: List[str] = Field(default_factory=list)
     face_spot_gradcams: List[str] = Field(default_factory=list)
 
@@ -60,10 +64,17 @@ class ImagePredictionResponse(BaseModel):
     decision_threshold: float = Field(ge=0.0, le=1.0)
     threshold_profile: str
     threshold_label: str
+    model_version: str = "v1"
+    architecture: Optional[str] = None
+    confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    domain_tag: Optional[str] = None
+    domain_probabilities: Dict[str, float] = Field(default_factory=dict)
+    temperature: Optional[float] = None
     has_face: bool
     num_faces_checked: int
     selected_face_index: Optional[int] = None
     selected_face_box: Optional[List[int]] = None
+    face_scores: List[Dict[str, object]] = Field(default_factory=list)
     image_width: int
     image_height: int
     checkpoint_name: Optional[str] = None
@@ -79,10 +90,10 @@ def create_app(model_service: Optional[ImageModelService] = None) -> FastAPI:
     app = FastAPI(
         title="DeepFake Detection Workstation API",
         description=(
-            "Multimodal DeepFake Forensics (Image model live: DINOv2 ViT-L/14-Reg + EFFORT + Multi-Spot). "
+            "Multimodal DeepFake Forensics (Image V2 3-Clue Hybrid + V1 fallback live). "
             "Predictions are forensic estimates, not definitive proof."
         ),
-        version="2.0.0",
+        version="2.1.0",
     )
     app.state.image_service = service
 
@@ -123,7 +134,7 @@ def create_app(model_service: Optional[ImageModelService] = None) -> FastAPI:
     @app.post("/api/image/predict", response_model=ImagePredictionResponse)
     async def predict_image(
         file: UploadFile = File(...),
-        threshold_profile: str = Form("pooled"),
+        threshold_profile: Optional[str] = Form(None),
         include_gradcam: bool = Form(True),
     ):
         try:

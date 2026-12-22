@@ -962,6 +962,66 @@ def run_ood_evaluation(args: argparse.Namespace) -> Dict[str, object]:
                         summary_lines.extend(_format_suite_summary(tag, s, skipped))
                         summary_lines.append("")
 
+        # 5. Optional Phase-2 Full-Synthetic AI OOD Suite (Raw vs JPEG-Q85 Shortcut Audit)
+        synth_roots = [r for r in (getattr(args, "full_synth_val_root", None) or []) if r and os.path.isdir(r)]
+        if synth_roots:
+            from v2_data_pipeline import prepare_full_synth_splits
+
+            if _is_main(dctx):
+                z_mode = str(getattr(args, "full_synth_zero_is_real", "auto")).lower()
+                zero_opt: Optional[bool] = True if z_mode == "true" else (False if z_mode == "false" else None)
+                _tr, synth_val_recs = prepare_full_synth_splits(
+                    synth_roots,
+                    max_train_per_root=100,
+                    max_val_total=int(args.full_synth_max_per_class) * 2,
+                    seed=42,
+                    numeric_zero_is_real=zero_opt,
+                    eval_only=True,
+                )
+                local_meta = [
+                    [r.sample_uid, r.full_path, r.label, r.method, r.split]
+                    for r in synth_val_recs
+                ]
+            else:
+                local_meta = []
+            gathered_meta = _all_gather_json_obj(local_meta, device, dctx)
+            media_recs = [
+                MediaRecord(
+                    sample_uid=str(row[0]),
+                    abs_path=str(row[1]),
+                    label=int(row[2]),
+                    method=str(row[3]),
+                    split=str(row[4]),
+                    is_video=False,
+                )
+                for part in gathered_meta
+                for row in part  # type: ignore[attr-defined]
+            ]
+            if media_recs:
+                for tag, tfm in (
+                    ("full_synth_raw", None),
+                    ("full_synth_jpeg_q85", lambda im: _jpeg_roundtrip(im, 85)),
+                ):
+                    y_t, y_p, meths, _gids, skipped = _evaluate_record_list(
+                        media_recs,
+                        model,
+                        extractor,
+                        img_size,
+                        device,
+                        dctx,
+                        frames_per_video=1,
+                        batch_size=args.batch_size,
+                        transform_fn=tfm,
+                        multi_face=multi_face,
+                        log_prefix=tag,
+                        is_v2=is_v2,
+                    )
+                    if _is_main(dctx):
+                        s = _summarize_predictions(y_t, y_p, meths, args.pooled_tau, args.c40_tau)
+                        results[tag] = {"skipped": skipped, "metrics": s}
+                        summary_lines.extend(_format_suite_summary(tag, s, skipped))
+                        summary_lines.append("")
+
         payload = {
             "checkpoint": args.ckpt,
             "elapsed_seconds": round(time.time() - t_start, 2),
@@ -986,6 +1046,9 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--celebdf-root", default=None)
     parser.add_argument("--dfdc-root", default=None)
     parser.add_argument("--forgerynet-root", default=None)
+    parser.add_argument("--full-synth-val-root", nargs="*", default=[])
+    parser.add_argument("--full-synth-max-per-class", type=int, default=1000)
+    parser.add_argument("--full-synth-zero-is-real", choices=("auto", "true", "false"), default="auto")
     parser.add_argument("--dfdc-include-val", action="store_true")
     parser.add_argument("--frames-per-video", type=int, default=8)
     parser.add_argument("--forgerynet-max-per-class", type=int, default=1000)

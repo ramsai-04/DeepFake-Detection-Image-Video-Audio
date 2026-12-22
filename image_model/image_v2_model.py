@@ -747,6 +747,7 @@ class V2ExplanationReport:
     face_anomaly_map: Optional[np.ndarray] = None
     face_confidence_map: Optional[np.ndarray] = None
     selected_face_image: Optional[Image.Image] = None
+    face_scores: List[Dict[str, object]] = field(default_factory=list)
 
 
 class ForensicV2Explainer:
@@ -814,9 +815,19 @@ class ForensicV2Explainer:
                     face_spec=face_spec_all,
                     has_face=has_f,
                 )
+                probe_fp = probe["fake_prob"].detach().cpu().tolist()  # type: ignore[union-attr]
                 best_idx = int(torch.argmax(probe["fake_prob"]).item())  # type: ignore[arg-type]
+                face_scores = [
+                    {
+                        "face_index": i,
+                        "fake_probability": round(float(fp_val), 4),
+                        "box": list(faces[i].box),  # type: ignore[attr-defined]
+                    }
+                    for i, fp_val in enumerate(probe_fp)
+                ]
             else:
                 best_idx = 0
+                face_scores = []
                 face_mid_all = face_final_all = face_for_all = face_spec_all = None
 
         with torch.enable_grad():
@@ -910,4 +921,5 @@ class ForensicV2Explainer:
             face_anomaly_map=face_anom,
             face_confidence_map=face_conf,
             selected_face_image=sel_crop,
+            face_scores=face_scores,
         )

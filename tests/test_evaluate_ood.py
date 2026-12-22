@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -21,6 +22,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "image_model"))
 
 from evaluate_ood import (  # noqa: E402
     _jpeg_roundtrip,
+    _parse_args,
     _score_pil_batch,
     _standardize_mean_luminance,
     _summarize_predictions,
@@ -28,6 +30,7 @@ from evaluate_ood import (  # noqa: E402
     load_celebdf_test_records,
     load_dfdc_records,
     load_forgerynet_sample,
+    run_ood_evaluation,
 )
 from image_deepfake_model import FAKE_INDEX, REAL_INDEX  # noqa: E402
 
@@ -170,6 +173,51 @@ class TestEvaluateOOD(unittest.TestCase):
         )
         self.assertEqual(summary["video_level_mean"]["count"], 2)  # type: ignore[index]
         self.assertGreater(summary["video_level_mean"]["at_05"]["roc_auc"], 0.9)  # type: ignore[index]
+
+    def test_run_ood_evaluation_with_full_synth_val_root(self) -> None:
+        class _EmptyExt:
+            def extract_valid_faces(self, _rgb):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            synth_dir = root / "synth_ds"
+            for i in range(4):
+                self._make_dummy_image(synth_dir / "val" / "real" / f"r_{i}.jpg", (210, 210, 210))
+                self._make_dummy_image(synth_dir / "val" / "GPT" / f"f_{i}.png", (45, 45, 45))
+
+            ckpt_path = root / "mock_v2.pth"
+            torch.save({"arch": "HybridForensicV2", "config": {"native_img_size": 448}}, ckpt_path)
+            out_dir = root / "ood_out"
+
+            args = _parse_args(
+                [
+                    "--ckpt",
+                    str(ckpt_path),
+                    "--arch",
+                    "v2",
+                    "--no-pretrained-init",
+                    "--full-synth-val-root",
+                    str(synth_dir),
+                    "--full-synth-max-per-class",
+                    "4",
+                    "--batch-size",
+                    "2",
+                    "--out-dir",
+                    str(out_dir),
+                ]
+            )
+            with (
+                patch("evaluate_ood._build_and_load_model", return_value=(_DummyDetector().eval(), True, 112)),
+                patch("evaluate_ood.PortraitSafeFaceExtractor", return_value=_EmptyExt()),
+            ):
+                payload = run_ood_evaluation(args)
+
+            results = payload["results"]  # type: ignore[index]
+            self.assertIn("full_synth_raw", results)
+            self.assertIn("full_synth_jpeg_q85", results)
+            self.assertEqual(results["full_synth_raw"]["skipped"], 0)  # type: ignore[index]
+            self.assertTrue((out_dir / "ood_eval_report.json").is_file())
 
 
 if __name__ == "__main__":
